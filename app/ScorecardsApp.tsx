@@ -14,6 +14,7 @@ import {
 import { downloadCsv, parseRipplingEmployees, scorecardsToCsv, toCsv } from "../lib/csv";
 import { fixtureData, fixtureManager, fixtureMonth } from "../lib/fixtures";
 import { buildCanonicalNameMap } from "../lib/employeeIdentity";
+import { RENAME_AREA_LABELS, renameEmployeeInAppData, renameSummaryFromResult, renameTotal, suggestRenames, validateRenameNames, type RenameArea, type RenameSummary } from "../lib/employeeRename";
 import { lastDayStillApplies, manualEmployeesForPeriod } from "../lib/manualEmployees";
 import { currentMonthValue, formatMonthLabel, monthValueFromLabel, monthsAwaitingUpload, nextMonthValue as nextIsoMonth } from "../lib/periods";
 import { getReportingTree, latestRowInQuarter, profileNode } from "../lib/reportingTree";
@@ -2175,6 +2176,59 @@ export default function ScorecardsApp() {
     showToast(`${employeeName} reset to Rippling's department and manager`);
   }
 
+  // Renames a team member everywhere their name is stored. dryRun only reports what would
+  // change. In Supabase mode the database does the rename in one transaction; the same rules
+  // are then applied to the loaded data so the screen updates without a reload.
+  async function renameEmployee(oldName: string, newName: string, dryRun: boolean): Promise<{ summary: RenameSummary; applied: boolean } | null> {
+    const names = validateRenameNames(oldName, newName);
+    if (!names.ok) { showToast(names.error, "error"); return null; }
+    const local = renameEmployeeInAppData(appData, names.oldName, names.newName);
+    let summary = local.summary;
+    let applied = !dryRun && summary.blocking.length === 0;
+
+    if (!isFixture) {
+      if (!sb) { showToast("Supabase is not connected.", "error"); return null; }
+      const sessionResult = await sb.auth.getSession();
+      const token = sessionResult.data.session?.access_token;
+      if (sessionResult.error || !token) { showToast("Sign in again to rename team members.", "error"); return null; }
+      let response: Response;
+      try {
+        response = await fetch("/api/admin/rename-employee", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ oldName: names.oldName, newName: names.newName, dryRun })
+        });
+      } catch {
+        showToast("Rename request failed.", "error");
+        return null;
+      }
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok && response.status !== 409) {
+        showToast(typeof body.error === "string" ? body.error : "Rename request failed.", "error");
+        return null;
+      }
+      summary = renameSummaryFromResult(body.summary);
+      applied = !!body.applied;
+    }
+
+    if (applied) {
+      setAppData(local.data);
+      if (profile?.linkedEmployeeName === names.oldName) {
+        setProfile({ ...profile, linkedEmployeeName: names.newName, linkedNameAliases: [...(profile.linkedNameAliases || []).filter((a) => a !== names.oldName && a !== names.newName), names.oldName] });
+      }
+      if (isFixture) {
+        persistGoals(local.data.goals);
+        for (const [period, byKey] of Object.entries(local.data.actuals)) if (byKey !== appData.actuals[period]) persistActuals(period, byKey);
+        for (const [month, rows] of Object.entries(local.data.rippling)) persistRippling(month, rows);
+        for (const sc of local.data.scorecards) if (sc.employeeName === names.newName) persistScorecard(sc);
+      } else {
+        loadAdminUsers();
+      }
+      showToast(`Renamed ${names.oldName} to ${names.newName}`);
+    }
+    return { summary, applied };
+  }
+
   async function submitScorecardDirect(scorecard: Scorecard) {
     const missingActuals = scorecardGoalsMissingActuals(scorecard);
     if (missingActuals.length > 0) {
@@ -2525,6 +2579,8 @@ export default function ScorecardsApp() {
               saved={appData.rippling}
               onSaveForMonth={saveRipplingForMonth}
               onClearMonth={clearRipplingForMonth}
+              otherNames={[...appData.scorecards.map((sc) => sc.employeeName), ...Object.values(appData.manualEmployees || {}).flat().map((e) => e.name)]}
+              onRename={renameEmployee}
             />
           )}
           {mode === "guide" && <GuideScreen profile={effectiveProfile} />}
@@ -8352,6 +8408,8 @@ function RipplingScreen(props: {
   saved: Record<string, Employee[]>;
   onSaveForMonth: (month: string, employees: Employee[]) => void;
   onClearMonth: (month: string) => void;
+  otherNames: string[];
+  onRename: (oldName: string, newName: string, dryRun: boolean) => Promise<{ summary: RenameSummary; applied: boolean } | null>;
 }) {
   const [uploadMonth, setUploadMonth] = useState(props.defaultMonth);
   const [parsed, setParsed] = useState<Employee[]>([]);
@@ -8553,10 +8611,135 @@ function RipplingScreen(props: {
           </div>
         )}
       </section>
+
+      <RenameEmployeePanel saved={props.saved} otherNames={props.otherNames} onRename={props.onRename} />
     </div>
   );
 }
 
+// Admin tool for a team member whose name changed in Rippling (e.g. a new last name): moves
+// everything stored under the old name to the new one. Preview first, then confirm.
+function RenameEmployeePanel(props: {
+  saved: Record<string, Employee[]>;
+  otherNames: string[];
+  onRename: (oldName: string, newName: string, dryRun: boolean) => Promise<{ summary: RenameSummary; applied: boolean } | null>;
+}) {
+  const [oldName, setOldName] = useState("");
+  const [newName, setNewName] = useState("");
+  const [preview, setPreview] = useState<{ oldName: string; newName: string; summary: RenameSummary } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const oldListId = React.useId();
+  const newListId = React.useId();
+  const clean = (name: string) => name.replace(/\s+/g, " ").trim();
+
+  const latestMonth = Object.keys(props.saved).filter((m) => (props.saved[m] || []).length > 0).sort().pop();
+  const latestNames = useMemo(() => Array.from(new Set((latestMonth ? props.saved[latestMonth] : []).map((e) => e.name))).sort(), [props.saved, latestMonth]);
+  const allNames = useMemo(
+    () => Array.from(new Set([...Object.values(props.saved).flat().map((e) => e.name), ...props.otherNames].filter(Boolean))).sort(),
+    [props.saved, props.otherNames]
+  );
+  const suggestions = useMemo(() => suggestRenames(props.saved), [props.saved]);
+  const oldKnown = allNames.includes(clean(oldName));
+  const stale = !!preview && (preview.oldName !== clean(oldName) || preview.newName !== clean(newName));
+
+  async function runPreview(from = oldName, to = newName) {
+    setBusy(true);
+    try {
+      const result = await props.onRename(from, to, true);
+      setPreview(result ? { oldName: clean(from), newName: clean(to), summary: result.summary } : null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function apply() {
+    if (!preview) return;
+    if (!window.confirm(`Rename ${preview.oldName} to ${preview.newName} everywhere in the scorecard app? This rewrites past scorecards and uploads too.`)) return;
+    setBusy(true);
+    try {
+      const result = await props.onRename(preview.oldName, preview.newName, false);
+      if (result?.applied) { setPreview(null); setOldName(""); setNewName(""); }
+      else if (result) setPreview({ ...preview, summary: result.summary });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const summary = preview?.summary;
+  const total = summary ? renameTotal(summary) : 0;
+  const areas = summary ? (Object.keys(summary.counts) as RenameArea[]).filter((a) => summary.counts[a] > 0) : [];
+
+  return (
+    <section data-testid="rename-employee">
+      <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-primary">Rename team member</div>
+      <p className="mb-3 text-[12.5px] text-muted-foreground">
+        When someone's name changes in Rippling (e.g. a new last name), move their scorecards, goals, settings and history to the new name so they stay one person.
+      </p>
+      {suggestions.length > 0 && (
+        <div className="mb-3 flex flex-col gap-1.5 rounded-md border border-border bg-muted/30 px-3 py-2">
+          <span className="text-[11.5px] font-medium text-foreground">Possible name changes in the {formatMonthLabel(suggestions[0].period)} upload</span>
+          {suggestions.map((s) => (
+            <div key={s.oldName} className="flex flex-wrap items-center gap-2 text-[12.5px]">
+              <span>{s.oldName} → {s.newName}</span>
+              <Button variant="outline" size="sm" className="h-6 px-2 text-[11.5px]" disabled={busy} onClick={() => { setOldName(s.oldName); setNewName(s.newName); runPreview(s.oldName, s.newName); }}>
+                Review
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex flex-col gap-1 text-[11.5px] text-muted-foreground">
+          Old name
+          <Input list={oldListId} aria-label="Old name" placeholder="e.g. Jane Smith" className="h-8 w-56 text-[12.5px]" value={oldName} onChange={(e) => setOldName(e.target.value)} />
+          <datalist id={oldListId}>{allNames.map((n) => <option key={n} value={n} />)}</datalist>
+        </label>
+        <span className="pb-1.5 text-muted-foreground">→</span>
+        <label className="flex flex-col gap-1 text-[11.5px] text-muted-foreground">
+          New name (as in Rippling)
+          <Input list={newListId} aria-label="New name" placeholder="e.g. Jane Jones" className="h-8 w-56 text-[12.5px]" value={newName} onChange={(e) => setNewName(e.target.value)} />
+          <datalist id={newListId}>{latestNames.map((n) => <option key={n} value={n} />)}</datalist>
+        </label>
+        <Button variant="outline" size="sm" disabled={busy || !oldName.trim() || !newName.trim()} onClick={() => runPreview()}>
+          Preview
+        </Button>
+      </div>
+      {oldName.trim() && !oldKnown && <div className="mt-1 text-[11px] text-muted-foreground">No uploads or scorecards under that name.</div>}
+      {preview && summary && !stale && (
+        <div className="mt-3 rounded-md border border-border px-3 py-2.5 text-[12.5px]" data-testid="rename-preview">
+          {summary.blocking.length > 0 ? (
+            <div className="flex flex-col gap-1 text-destructive">
+              <span className="font-medium">Can't rename — these look like two different people:</span>
+              {summary.blocking.map((b) => <span key={b}>• {b}</span>)}
+            </div>
+          ) : total === 0 && summary.replaced === 0 ? (
+            <span className="text-muted-foreground">Nothing is stored under {preview.oldName}.</span>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <span className="font-medium text-foreground">Moving to {preview.newName}:</span>
+              <ul className="grid grid-cols-1 gap-x-6 gap-y-0.5 sm:grid-cols-2">
+                {areas.map((a) => (
+                  <li key={a} className="flex justify-between gap-3"><span className="text-muted-foreground">{RENAME_AREA_LABELS[a]}</span><span className="tabular-nums">{summary.counts[a]}</span></li>
+                ))}
+              </ul>
+              {summary.replaced > 0 && (
+                <span className="text-[11.5px] text-amber-600">
+                  {summary.replaced} record{summary.replaced !== 1 ? "s" : ""} already saved under {preview.newName} will be kept; the old name's copy will be dropped.
+                </span>
+              )}
+              {summary.counts.users > 0 && (
+                <span className="text-[11.5px] text-muted-foreground">Their app login will be relinked, keeping {preview.oldName} as an alternate name.</span>
+              )}
+              <div>
+                <Button size="sm" disabled={busy} onClick={apply}>Rename everywhere</Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
 
 function TodoGroupCard({ title, meta, done, total, showCompleted, onToggleCompleted, children }: {
   title: string;
