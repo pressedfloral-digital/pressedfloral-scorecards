@@ -74,3 +74,15 @@ export function currentBusinessMonth(now = new Date()): string {
   const monday = utcDate(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - ((now.getUTCDay() + 6) % 7));
   return `${monday.getUTCFullYear()}-${String(monday.getUTCMonth() + 1).padStart(2, "0")}`;
 }
+
+// Finished calendar months after the latest Rippling upload: their scorecards are already being
+// built from the latest roster, so they belong in the "All months" list before their upload lands.
+// `uploadedMonths` are the ISO months that have Rippling rows; `now` sets the current month.
+export function monthsAwaitingUpload(uploadedMonths: string[], now = new Date()): string[] {
+  const latest = uploadedMonths.filter((m) => /^\d{4}-\d{2}$/.test(m)).sort().pop();
+  if (!latest) return [];
+  const current = currentMonthValue(now);
+  const result: string[] = [];
+  for (let m = nextMonthValue(latest); m < current; m = nextMonthValue(m)) result.push(m);
+  return result;
+}

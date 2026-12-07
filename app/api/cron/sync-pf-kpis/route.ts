@@ -127,11 +127,21 @@ export async function GET(request: NextRequest) {
 
     // Roster for the target month — needed to resolve role-templated individual goals
     // (no employeeName on the goal row) to the specific people who currently hold that
-    // role/department/location, same as the app's own scorecard-rendering logic.
+    // role/department/location, same as the app's own scorecard-rendering logic. Before the
+    // month's Rippling upload lands, the latest earlier upload stands in, as it does in the app.
+    const { data: latestUpload, error: latestUploadError } = await sb
+      .from("rippling_employees")
+      .select("period")
+      .lte("period", targetMonth)
+      .order("period", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (latestUploadError) throw latestUploadError;
+    const rosterMonth = latestUpload?.period ?? targetMonth;
     const { data: rosterRows, error: rosterError } = await sb
       .from("rippling_employees")
       .select("full_name,role,department,location")
-      .eq("period", targetMonth);
+      .eq("period", rosterMonth);
     if (rosterError) throw rosterError;
     const roster = (rosterRows ?? []).map((r) => ({
       name: r.full_name,
@@ -298,6 +308,7 @@ export async function GET(request: NextRequest) {
 
       return NextResponse.json({
         period,
+        rosterMonth,
         considered,
         mapped: uniqueWrites.length,
         comparisons,
@@ -354,6 +365,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       period,
+      rosterMonth,
       considered,
       synced: toWrite,
       skippedExisting: uniqueWrites.length + splitWrites.length - toWrite.length,
