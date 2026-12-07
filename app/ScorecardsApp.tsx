@@ -15,7 +15,7 @@ import { downloadCsv, parseRipplingEmployees, scorecardsToCsv, toCsv } from "../
 import { fixtureData, fixtureManager, fixtureMonth } from "../lib/fixtures";
 import { buildCanonicalNameMap } from "../lib/employeeIdentity";
 import { lastDayStillApplies, manualEmployeesForPeriod } from "../lib/manualEmployees";
-import { currentMonthValue, formatMonthLabel, monthValueFromLabel, nextMonthValue as nextIsoMonth } from "../lib/periods";
+import { currentMonthValue, formatMonthLabel, monthValueFromLabel, monthsAwaitingUpload, nextMonthValue as nextIsoMonth } from "../lib/periods";
 import { getReportingTree, latestRowInQuarter, profileNode } from "../lib/reportingTree";
 import { activeOverride, applyEmployeeOverrides, applyEmployeeOverridesToAll, employeeOverrideFromRow, employeeOverrideToRow } from "../lib/employeeOverrides";
 import { lockMonthStartProfiles, unlockMonthStartProfile } from "../lib/monthStartLock";
@@ -5626,16 +5626,18 @@ function ScorecardsScreen(props: {
   })();
 
   // Display periods for multi-period mode (each quarter is its first ISO month, like selectedMonths):
-  //   "All months/quarters" (0 selected) → only periods with rippling data or submitted scorecards (avoid showing 36 empty months)
+  //   "All months/quarters" (0 selected) → only periods with rippling data, submitted scorecards, or a
+  //   finished month still awaiting its Rippling upload (avoid showing 36 empty months)
   //   Specific periods selected → exactly those, descending
   const isQuarterly = globalPeriodType === "quarterly";
   const periodLabelFor = (isoMonth: string) => (isQuarterly ? quarterKeyForMonth(isoMonth) : formatMonthLabel(isoMonth));
+  const awaitingUpload = new Set(monthsAwaitingUpload(Object.keys(props.rippling).filter((m) => (props.rippling[m]?.length ?? 0) > 0)));
   const displayMonths = !singleMonthMode
     ? (props.selectedMonths.length === 0
         ? Array.from(new Set(props.months
             .filter((m) =>
               /^\d{4}-\d{2}$/.test(m) &&
-              ((props.rippling[m]?.length ?? 0) > 0 || props.scorecards.some((sc) => sc.scorecardMonth === periodLabelFor(m)))
+              ((props.rippling[m]?.length ?? 0) > 0 || awaitingUpload.has(m) || props.scorecards.some((sc) => sc.scorecardMonth === periodLabelFor(m)))
             )
             .map((m) => (isQuarterly ? quarterToIsoMonth(quarterKeyForMonth(m)) : m))))
             .sort().reverse()
