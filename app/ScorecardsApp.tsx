@@ -3043,7 +3043,7 @@ function PersonalScorecardPanel({
       {/* Employee info */}
       {displayEmp && (
         <div className="border-b border-border px-4 py-3">
-          <div className="text-[14px] font-semibold text-foreground">{displayEmp.name}</div>
+          <NameWithPeriod name={displayEmp.name} period={currentPeriod} className="text-[14px] font-semibold text-foreground" />
           <div className="mt-0.5 text-[12px] text-muted-foreground">
             {displayEmp.role}{displayEmp.department ? ` · ${displayEmp.department}` : ""}{displayEmp.location ? ` · ${displayEmp.location}` : ""}
           </div>
@@ -3248,7 +3248,9 @@ function RecentScorecards({ title, items, onMode, emptyText, hideName }: {
                     <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold text-foreground">{dashInitials(sc.employeeName)}</span>
                   )}
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13.5px] font-medium text-foreground">{hideName ? sc.scorecardMonth : sc.employeeName}</span>
+                    {hideName
+                      ? <span className="block truncate text-[13.5px] font-medium text-foreground">{sc.scorecardMonth}</span>
+                      : <NameWithPeriod name={sc.employeeName} period={sc.scorecardMonth} className="text-[13.5px] font-medium text-foreground" />}
                     <span className="block truncate text-[12px] text-muted-foreground">{hideName ? `${goalsMet}/${sc.goals.length} goals met` : ` · `}</span>
                   </span>
                   {sc.flag120 && (
@@ -6624,7 +6626,7 @@ function LiveScorecardCard({
           : <ChevronRight className={`size-4 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-90" : ""}`} />}
         <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold text-foreground">{dashInitials(employee.name)}</span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13.5px] font-medium text-foreground">{employee.name}</span>
+          <NameWithPeriod name={employee.name} period={activeMonth} className="text-[13.5px] font-medium text-foreground" />
           <span className="block truncate text-[11.5px] text-muted-foreground">
             {/* A submitted scorecard shows the title/department it was scored under. */}
             {(displayedSubmitted ?? employee).role}{(displayedSubmitted ?? employee).department ? ` · ${(displayedSubmitted ?? employee).department}` : ""}{(displayedSubmitted ?? employee).location ? ` · ${(displayedSubmitted ?? employee).location}` : ""}
@@ -7126,6 +7128,29 @@ function Metric({ label, value, highlight }: { label: string; value: string; hig
   return <div className="metric-card"><div className="mlabel">{label}</div><div className={`mval ${highlight ? "highlight" : ""}`}>{value}</div></div>;
 }
 
+// The month (or quarter) a scorecard covers, shown beside the person's name so it's
+// visible whether the card is collapsed or expanded.
+function PeriodTag({ period, className }: { period: string; className?: string }) {
+  if (!period) return null;
+  return (
+    <span
+      data-testid="scorecard-period-tag"
+      className={cn("inline-flex shrink-0 items-center rounded-full border border-border bg-muted/60 px-2 py-px text-[11px] font-medium leading-4 text-muted-foreground", className)}
+    >
+      {formatMonthLabel(period)}
+    </span>
+  );
+}
+
+function NameWithPeriod({ name, period, className }: { name: string; period: string; className?: string }) {
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <span className={cn("truncate", className)}>{name}</span>
+      <PeriodTag period={period} />
+    </span>
+  );
+}
+
 function ScorecardCard({ scorecard, onDeleteGoal, onApprove, onReturn, onReopen, isAdmin, canReopen, currentUserProfileId, reviewChainIds, reviewerName, openOverride, openOverrideNonce, openOverrideIndex }: {
   scorecard: Scorecard;
   onDeleteGoal: (value: { scorecardId: string; goalName: string }) => void;
@@ -7180,7 +7205,7 @@ function ScorecardCard({ scorecard, onDeleteGoal, onApprove, onReturn, onReopen,
         <ChevronRight className={`size-4 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-90" : ""}`} />
         <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold text-foreground">{dashInitials(scorecard.employeeName)}</span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13.5px] font-medium text-foreground">{scorecard.employeeName}</span>
+          <NameWithPeriod name={scorecard.employeeName} period={scorecard.scorecardMonth} className="text-[13.5px] font-medium text-foreground" />
           <span className="block truncate text-[11.5px] text-muted-foreground">
             {scorecard.role}{scorecard.department ? ` · ${scorecard.department}` : ""}{scorecard.location ? ` · ${scorecard.location}` : ""}
           </span>
