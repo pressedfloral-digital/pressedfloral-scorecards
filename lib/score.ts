@@ -147,7 +147,12 @@ export function refreshScorecardEarnings(input: {
   if (sameEarnings && sameHours) return null;
 
   const pct = scorecard.bonusPotentialPct ?? 10;
-  const finalAchievement = Math.min(scorecard.weightedAchievement || 0, 200);
+  // Older scorecards saved goals without a metMin flag; their stored overall % already excluded
+  // missed goals, so keep re-pricing those from it exactly as before.
+  const legacyGoals = scorecard.goals.some((goal) => typeof goal.metMin !== "boolean");
+  const finalAchievement = legacyGoals
+    ? Math.min(scorecard.weightedAchievement || 0, 200)
+    : bonusAchievement(scorecard.goals);
   const bonusFor = (base: number) => base * (finalAchievement / 100) * (pct / 100);
   const oldUnprorated = bonusFor(scorecard.baseEarnings || 0);
   const prorationFactor = input.prorationFactor
@@ -163,8 +168,16 @@ export function refreshScorecardEarnings(input: {
     baseEarnings: earnings,
     // Match submit: a prorated bonus is stored rounded to cents.
     bonusAmount: prorationFactor < 1 ? Math.round(bonus * prorationFactor * 100) / 100 : bonus,
-    goals: scorecard.goals.map((goal) => ({ ...goal, bonusContribution: earnings * (goal.weighted / 100) * (pct / 100) }))
+    goals: scorecard.goals.map((goal) => ({ ...goal, bonusContribution: goal.metMin !== false ? earnings * (goal.weighted / 100) * (pct / 100) : 0 }))
   };
+}
+
+/**
+ * Weighted achievement that counts toward the bonus: goals below their minimum still show
+ * their achievement, but contribute nothing to pay. Capped at 200%.
+ */
+export function bonusAchievement(goals: Pick<ScorecardGoal, "weighted" | "metMin">[]) {
+  return Math.min(goals.reduce((sum, goal) => sum + (goal.metMin ? goal.weighted : 0), 0), 200);
 }
 
 export function calculateGoal(input: {
@@ -188,14 +201,15 @@ export function calculateGoal(input: {
       ? actual <= min
       : actual >= min;
 
+  // Achievement is always reported, even below the minimum — only the bonus is gated by it.
   let achievement = 0;
-  if (hasActual && metMin && target > 0 && actual !== 0) {
+  if (hasActual && target > 0 && actual !== 0) {
     achievement = input.goal.lowerBetter ? (target / actual) * 100 : (actual / target) * 100;
     if (input.goal.capped === "yes") achievement = Math.min(achievement, input.goal.capPct || 100);
   }
 
   const weighted = (achievement / 100) * weight;
-  const bonusContribution = input.baseEarnings * (weighted / 100) * (bonusPotentialPct / 100);
+  const bonusContribution = metMin ? input.baseEarnings * (weighted / 100) * (bonusPotentialPct / 100) : 0;
 
   return {
     name: input.goal.name,
@@ -253,8 +267,9 @@ export function buildScorecard(input: {
     return goal.split ? { ...scored, split: goal.split } : scored;
   });
   const weightedAchievement = goals.reduce((sum, goal) => sum + goal.weighted, 0);
+  // Overall achievement includes every goal; the bonus only counts goals that met their minimum.
   const scorecardCapped = weightedAchievement > 200;
-  const finalAchievement = scorecardCapped ? 200 : weightedAchievement;
+  const finalAchievement = bonusAchievement(goals);
   const bonusAmount = earnings * (finalAchievement / 100) * (bonusPotentialPct / 100);
 
   return {
