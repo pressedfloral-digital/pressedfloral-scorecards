@@ -24,7 +24,7 @@ import { findMissingSalaried, withCarriedForward, type MissingSalaried, type Mis
 import { LEAVE_UNASSIGNED, applyManagerChoices, describeIssue, normalizePersonName, resolveUploadManagers, type AssignableUser, type ManagerIssue } from "../lib/managerAssignment";
 import { MIN_HOURS_FOR_SCORECARD, computeScorecardCompletion, flagRipplingManagers, isBelowMinHours, isFinalizedForHistory, opsScorecardHours, personalActualKey, scorecardHours, type ScorecardCompletion, type ScorecardCompletionStatus } from "../lib/scorecardCompletion";
 import { PAY_SKIP_LABELS, buildPayReport, changePct, entriesForMonth, entriesForYear, payTotals, payrollLookupFromRippling, reportYears, type PayReportEntry, type PaySkipReason, type PayTotals } from "../lib/payReport";
-import { baseEarnings, buildScorecard, calculateGoal, formatCurrency, formatNumber, refreshScorecardEarnings, scorecardPayrollMonths, sumQuarterlyEmployee, type EditableGoal } from "../lib/score";
+import { baseEarnings, bonusAchievement, buildScorecard, calculateGoal, formatCurrency, formatNumber, refreshScorecardEarnings, scorecardPayrollMonths, sumQuarterlyEmployee, type EditableGoal } from "../lib/score";
 import {
   DEFAULT_RATIO_TIER_TARGETS,
   MIN_SPLIT_SHARE,
@@ -3117,7 +3117,7 @@ function PersonalScorecardPanel({
                   {g.achievement != null && g.actual != null
                     ? (g.metMin
                         ? <span className={g.achievement >= 100 ? "text-[#2D6B1A]" : "text-primary"}>{g.achievement.toFixed(1)}%</span>
-                        : <span className="text-[#9B2C2C]">Below min</span>)
+                        : <span className="text-[#9B2C2C]" title="Below the minimum — this goal pays $0">{g.achievement.toFixed(1)}%<span className="block text-[10.5px] font-normal">Below min</span></span>)
                     : dash}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">{g.bonusContribution != null ? formatCurrency(g.bonusContribution) : dash}</TableCell>
@@ -6859,7 +6859,7 @@ function LiveScorecardCard({
                         {sc?.actual != null
                           ? (sc.metMin
                             ? <span style={{ color: sc.achievement >= 100 ? "#2D6B1A" : "var(--brick)" }}>{sc.achievement.toFixed(1)}%</span>
-                            : <span className="text-[#9B2C2C]">Below min</span>)
+                            : <span className="text-[#9B2C2C]" title="Below the minimum — this goal pays $0">{sc.achievement.toFixed(1)}%<span className="block text-[10.5px] font-normal">Below min</span></span>)
                           : <span className="text-[var(--text-faint)]">—</span>}
                       </TableCell>
                       <TableCell className="text-right tabular-nums">{formatCurrency(sc?.bonusContribution ?? 0)}</TableCell>
@@ -7374,7 +7374,8 @@ function ScorecardCard({ scorecard, onDeleteGoal, onApprove, onReturn, onReopen,
                   <TableCell className="text-center tabular-nums">{goal.weight.toFixed(1)}%</TableCell>
                   <TableCell className="text-center tabular-nums">{goal.actual ?? "—"}</TableCell>
                   <TableCell className="text-center font-semibold tabular-nums" style={{ color: goal.metMin ? (goal.achievement >= 100 ? "#2D6B1A" : "var(--brick)") : "#9B2C2C" }}>
-                    {goal.metMin ? `${goal.achievement.toFixed(1)}%` : "Below min"}
+                    {goal.achievement.toFixed(1)}%
+                    {!goal.metMin && <span className="block text-[10.5px] font-normal" title="Below the minimum — this goal pays $0">Below min</span>}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">{formatCurrency(goal.bonusContribution)}</TableCell>
                   <TableCell className="text-right">
@@ -9888,7 +9889,7 @@ const guideStepsByRole: Record<"user" | "manager" | "admin", GuideStep[]> = {
         "Click My Scorecard in the sidebar",
         "Expand any card to see goal-by-goal detail — achievement %, actual vs. goal, and bonus contribution",
         "Scorecards are submitted by your manager — reach out to them if a month is missing",
-        "A goal that doesn't meet its minimum threshold contributes $0 to your bonus for that month"
+        "A goal that doesn't meet its minimum threshold contributes $0 to your bonus for that month — its achievement % still shows and counts toward your overall achievement"
       ]
     },
     {
@@ -10081,14 +10082,14 @@ const guideTipsByRole: Record<"user" | "manager" | "admin", string[]> = {
   user: [
     "Your scorecard is submitted by your manager — you can't edit it directly. Contact them if a month is missing.",
     "Scorecards are capped at <strong>200%</strong> total weighted achievement",
-    "If a goal's actual doesn't meet its minimum threshold, that goal contributes <strong>$0</strong> to your bonus — even if you were close",
+    "If a goal's actual doesn't meet its minimum threshold, that goal contributes <strong>$0</strong> to your bonus — even if you were close. Its achievement % still shows on the scorecard",
     "Use <strong>What If Scorecard</strong> to see exactly what actuals you'd need to reach a target bonus"
   ],
   manager: [
     "All goal weights on a scorecard must total exactly <strong>100%</strong> — you'll see a warning if they don't and won't be able to submit",
     "Scorecards are <strong>capped at 200%</strong> total weighted achievement",
     "Achievements of <strong>120%+</strong> on a single goal are flagged for review but not automatically capped",
-    "If a goal's actual doesn't meet its minimum threshold, that goal contributes <strong>$0</strong> to the bonus",
+    "If a goal's actual doesn't meet its minimum threshold, that goal contributes <strong>$0</strong> to the bonus (its achievement % still shows)",
     "Department actuals only need to be entered once — they automatically apply to every employee in that department for the same month",
     "You can view future months in Team Scorecards for planning, but scorecards can only be submitted for past months",
     "If a supervisor is set for your account, submitted scorecards will route to them for approval before they're finalized"
@@ -10098,7 +10099,7 @@ const guideTipsByRole: Record<"user" | "manager" | "admin", string[]> = {
     "All goal weights on a scorecard must total exactly <strong>100%</strong> — the builder warns you before you can submit",
     "Scorecards are <strong>capped at 200%</strong> total weighted achievement",
     "Achievements of <strong>120%+</strong> on a single goal are flagged for review but not automatically capped",
-    "If a goal's actual doesn't meet its minimum threshold, that goal contributes <strong>$0</strong> to the bonus",
+    "If a goal's actual doesn't meet its minimum threshold, that goal contributes <strong>$0</strong> to the bonus (its achievement % still shows)",
     "Goals can be <strong>deactivated</strong> without being deleted — history and past actuals stay intact",
     "Set a <strong>Supervisor</strong> for each manager under Users to enable scorecard review routing and the My managers To-do filter",
     "Use <strong>Maintenance Mode</strong> (under Users) to lock out non-admin users while making bulk changes to goals or data"
@@ -10254,7 +10255,7 @@ function WhatIfScreen(props: {
   );
   const totalWeight = playGoals.reduce((sum, pg) => sum + (Number(pg.weight) || 0), 0);
   const weightedAchievement = liveGoals.reduce((sum, g) => sum + g.weighted, 0);
-  const cappedAch = Math.min(weightedAchievement, 200);
+  const cappedAch = bonusAchievement(liveGoals);
   const bonusAmount = earnings * (cappedAch / 100) * 0.1;
   const effectiveHourly = impliedHours > 0 ? (earnings + bonusAmount) / impliedHours : null;
 
@@ -10397,7 +10398,7 @@ function WhatIfScreen(props: {
                         {sc.actual != null
                           ? (sc.metMin
                             ? <span style={{ color: sc.achievement >= 100 ? "#2D6B1A" : "var(--brick)" }}>{sc.achievement.toFixed(1)}%</span>
-                            : <span className="text-[#9B2C2C]">Below min</span>)
+                            : <span className="text-[#9B2C2C]" title="Below the minimum — this goal pays $0">{sc.achievement.toFixed(1)}%<span className="block text-[10.5px] font-normal">Below min</span></span>)
                           : <span className="text-[var(--text-faint)]">—</span>}
                       </TableCell>
                       <TableCell className="text-right tabular-nums">{formatCurrency(sc.bonusContribution)}</TableCell>
@@ -10434,7 +10435,7 @@ function WhatIfScreen(props: {
           <h2 className="mb-3 text-[13px] font-semibold text-foreground">Live results</h2>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             <KpiTile label="Base earnings" value={formatCurrency(earnings)} />
-            <KpiTile label="Weighted achievement" value={`${weightedAchievement.toFixed(1)}%`} sub={weightedAchievement > 200 ? "capped at 200%" : undefined} accent />
+            <KpiTile label="Weighted achievement" value={`${weightedAchievement.toFixed(1)}%`} sub={weightedAchievement > 200 ? "bonus capped at 200%" : undefined} accent />
             <KpiTile label="Estimated bonus" value={formatCurrency(bonusAmount)} accent />
             <KpiTile label="Total pay" value={formatCurrency(earnings + bonusAmount)} />
             {effectiveHourly !== null && <KpiTile label="Effective hourly" value={`$${effectiveHourly.toFixed(2)}/hr`} />}

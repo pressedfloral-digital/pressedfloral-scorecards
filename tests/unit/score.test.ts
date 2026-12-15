@@ -33,7 +33,7 @@ describe("score calculations", () => {
     expect(result.weighted).toBe(25);
   });
 
-  it("zeros out goals below minimum", () => {
+  it("still reports achievement below minimum but pays nothing for it", () => {
     const result = calculateGoal({
       goal: fixtureGoals[2],
       target: 40,
@@ -43,8 +43,35 @@ describe("score calculations", () => {
       baseEarnings: 1000
     });
     expect(result.metMin).toBe(false);
-    expect(result.achievement).toBe(0);
+    expect(result.achievement).toBe(50);
+    expect(result.weighted).toBe(20);
     expect(result.bonusContribution).toBe(0);
+  });
+
+  it("counts missed-minimum goals in overall achievement but not in the bonus", () => {
+    const scorecard = buildScorecard({
+      employee: { ...fixtureEmployees[0], grossEarnings: 1000 },
+      month: fixturePeriod,
+      periodType: "monthly",
+      goals: [
+        { ...fixtureGoals[0], scTarget: 100, scMin: 80, scActual: 100, scWeight: 60 },
+        { ...fixtureGoals[2], scTarget: 40, scMin: 30, scActual: 20, scWeight: 40 }
+      ]
+    });
+    expect(scorecard.weightedAchievement).toBeCloseTo(80); // 60 + 20
+    expect(scorecard.bonusAmount).toBeCloseTo(1000 * 0.6 * 0.1); // only the 60 that met its minimum
+    expect(scorecard.goals[1].bonusContribution).toBe(0);
+  });
+
+  it("pays no bonus when every goal misses its minimum", () => {
+    const scorecard = buildScorecard({
+      employee: { ...fixtureEmployees[0], grossEarnings: 1000 },
+      month: fixturePeriod,
+      periodType: "monthly",
+      goals: [{ ...fixtureGoals[2], scTarget: 40, scMin: 30, scActual: 20, scWeight: 100 }]
+    });
+    expect(scorecard.weightedAchievement).toBeCloseTo(50);
+    expect(scorecard.bonusAmount).toBe(0);
   });
 
   it("caps total scorecards at 200 percent", () => {
@@ -211,6 +238,27 @@ describe("score calculations", () => {
       expect(next?.goals[0].bonusContribution).toBeCloseTo(1850 * 1.1 * 0.1);
       expect(next?.weightedAchievement).toBe(110);
       expect(next?.reviewStatus).toBe("pending_review");
+    });
+
+    it("re-prices without paying goals that missed their minimum", () => {
+      const missed = calculateGoal({ goal: fixtureGoals[2], target: 40, min: 30, actual: 20, weight: 50, baseEarnings: 0 });
+      const met = calculateGoal({ goal: fixtureGoals[0], target: 100, min: 80, actual: 100, weight: 50, baseEarnings: 0 });
+      const next = refreshScorecardEarnings({
+        scorecard: submitted({ weightedAchievement: 75, goals: [met, missed] }),
+        ripplingByMonth: { "2026-09": [hourly("Erin Webb", 100)] }
+      });
+      expect(next?.bonusAmount).toBeCloseTo(1850 * 0.5 * 0.1);
+      expect(next?.goals[1].bonusContribution).toBe(0);
+      expect(next?.weightedAchievement).toBe(75);
+    });
+
+    it("re-prices older scorecards without a metMin flag from their stored overall %", () => {
+      const legacy = submitted({
+        weightedAchievement: 53.33,
+        goals: [{ name: "Ratio", weight: 50, achievement: 106.67 } as unknown as Scorecard["goals"][number]]
+      });
+      const next = refreshScorecardEarnings({ scorecard: legacy, ripplingByMonth: { "2026-09": [hourly("Erin Webb", 100)] } });
+      expect(next?.bonusAmount).toBeCloseTo(1850 * 0.5333 * 0.1);
     });
 
     it("leaves approved, unmatched and unchanged scorecards alone", () => {
