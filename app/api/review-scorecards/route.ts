@@ -17,8 +17,8 @@ export const dynamic = "force-dynamic";
  * GET /api/review-scorecards?from=2026-06&to=2026-11
  *
  * Read-only feed for Manager Tools' Bi-annual Performance Reviews: every
- * scorecard covering those months, with only name, period, achievement % and
- * review status (see lib/reviewScorecards.ts). Manager Tools decides who may
+ * scorecard covering those months, with only name, period, department,
+ * achievement % and review status (see lib/reviewScorecards.ts). Manager Tools decides who may
  * see whose; this app only answers its server.
  *
  * Auth: `Authorization: Bearer $MANAGER_TOOLS_REVIEW_SECRET`, a shared secret
@@ -54,7 +54,7 @@ export async function GET(request: NextRequest) {
   for (let offset = 0; ; offset += pageSize) {
     const { data, error } = await sb
       .from("scorecards")
-      .select("id,employee_name,scorecard_month,period_type,weighted_achievement,review_status")
+      .select("id,employee_name,scorecard_month,period_type,department,weighted_achievement,review_status")
       .in("scorecard_month", scorecardLabelsForMonths(months))
       .order("id")
       .range(offset, offset + pageSize - 1);
