@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeScorecardCompletion, flagRipplingManagers, isFinalizedForHistory, scorecardHours } from "../../lib/scorecardCompletion";
+import { computeScorecardCompletion, expectsMonthlyScorecard, flagRipplingManagers, isFinalizedForHistory, scorecardHours } from "../../lib/scorecardCompletion";
 import { opsHoursKey } from "../../lib/crossDeptRatio";
 import type { Employee, EmployeeScorecardSettings, Goal, Scorecard } from "../../lib/types";
 
@@ -200,5 +200,25 @@ describe("flagRipplingManagers", () => {
     const flagged = flagRipplingManagers([row("Lead"), row("New Lead"), moved]);
     expect(flagged.find((e) => e.name === "Lead")?.isManager).toBe(true);
     expect(flagged.find((e) => e.name === "New Lead")?.isManager).toBe(false);
+  });
+});
+
+describe("expectsMonthlyScorecard", () => {
+  it("expects a monthly scorecard from anyone at or over the hours minimum", () => {
+    expect(expectsMonthlyScorecard({ ...employee, hoursWorked: 160 }, {}, {})).toBe(true);
+  });
+
+  it("skips people under the hours minimum", () => {
+    expect(expectsMonthlyScorecard({ ...employee, hoursWorked: 12 }, {}, {})).toBe(false);
+  });
+
+  it("skips people on quarterly scorecards, even with full hours or no hours on file", () => {
+    const quarterly = { [employee.name]: "quarterly" as const };
+    expect(expectsMonthlyScorecard({ ...employee, hoursWorked: 160 }, {}, quarterly)).toBe(false);
+    expect(expectsMonthlyScorecard({ ...employee, hoursWorked: undefined }, {}, quarterly)).toBe(false);
+  });
+
+  it("still expects one when the period type is explicitly monthly", () => {
+    expect(expectsMonthlyScorecard({ ...employee, hoursWorked: 160 }, {}, { [employee.name]: "monthly" })).toBe(true);
   });
 });
