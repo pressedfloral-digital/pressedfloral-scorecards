@@ -18,8 +18,11 @@ describe("admin user payloads", () => {
         role: "admin",
         departments: [],
         locations: [],
+        linkedEmployeeName: "Ava Jensen",
+        linkedNameAliases: [],
         allDepartments: true,
-        allLocations: true
+        allLocations: true,
+        scorecardPeriodType: "monthly"
       }
     });
   });
@@ -55,8 +58,11 @@ describe("admin user payloads", () => {
         departments: ["Design"],
         locations: ["Utah"],
         linkedEmployeeName: "Mia Carter",
+        linkedNameAliases: [],
         allDepartments: false,
-        allLocations: false
+        allLocations: false,
+        companyGoalsGrant: false,
+        scorecardPeriodType: "monthly"
       }
     });
   });
@@ -81,8 +87,11 @@ describe("admin user payloads", () => {
         departments: [],
         locations: [],
         linkedEmployeeName: "Ava Jensen",
+        linkedNameAliases: [],
         allDepartments: true,
-        allLocations: true
+        allLocations: true,
+        companyGoalsGrant: false,
+        scorecardPeriodType: "monthly"
       }
     });
   });
