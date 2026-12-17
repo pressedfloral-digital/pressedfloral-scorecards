@@ -22,7 +22,7 @@ import { activeOverride, applyEmployeeOverrides, applyEmployeeOverridesToAll, em
 import { lockMonthStartProfiles, unlockMonthStartProfile } from "../lib/monthStartLock";
 import { findMissingSalaried, withCarriedForward, type MissingSalaried, type MissingSalariedDecision } from "../lib/ripplingCarryForward";
 import { LEAVE_UNASSIGNED, applyManagerChoices, describeIssue, normalizePersonName, resolveUploadManagers, type AssignableUser, type ManagerIssue } from "../lib/managerAssignment";
-import { MIN_HOURS_FOR_SCORECARD, computeScorecardCompletion, flagRipplingManagers, isBelowMinHours, isFinalizedForHistory, opsScorecardHours, personalActualKey, scorecardHours, type ScorecardCompletion, type ScorecardCompletionStatus } from "../lib/scorecardCompletion";
+import { MIN_HOURS_FOR_SCORECARD, computeScorecardCompletion, expectsMonthlyScorecard, flagRipplingManagers, isBelowMinHours, isFinalizedForHistory, opsScorecardHours, personalActualKey, scorecardHours, type ScorecardCompletion, type ScorecardCompletionStatus } from "../lib/scorecardCompletion";
 import { PAY_SKIP_LABELS, buildPayReport, changePct, entriesForMonth, entriesForYear, payTotals, payrollLookupFromRippling, reportYears, type PayReportEntry, type PaySkipReason, type PayTotals } from "../lib/payReport";
 import { baseEarnings, bonusAchievement, buildScorecard, calculateGoal, formatCurrency, formatNumber, refreshScorecardEarnings, scorecardPayrollMonths, sumQuarterlyEmployee, type EditableGoal } from "../lib/score";
 import {
@@ -1562,10 +1562,12 @@ export default function ScorecardsApp() {
     const scopedScorecards = scopedScorecardsForProfile(appData.scorecards, effectiveProfile, allRipplingEmployees);
     const submittedThisMonth = scopedScorecards.filter((sc) => sc.scorecardMonth === workMonthLabel);
     const scopedEmployees = scopedEmployeesForProfile(appData.rippling[workMonth] || [], effectiveProfile, allRipplingEmployees);
-    // Employees who worked under the minimum hours don't need a scorecard — exclude them from
-    // the expected/missing counts so a part-time month doesn't look like an outstanding task.
+    // Employees who worked under the minimum hours, or who are on quarterly scorecards, don't owe a
+    // monthly scorecard — exclude them from the expected/missing counts so neither looks like an
+    // outstanding task. Matches the Team Scorecards Progress view, which keeps quarterly people
+    // off the monthly tab.
     const workMonthActuals = appData.actuals[workMonthLabel];
-    const eligibleScopedEmployees = scopedEmployees.filter((emp) => !isBelowMinHours(scorecardHours(emp, workMonthActuals)));
+    const eligibleScopedEmployees = scopedEmployees.filter((emp) => expectsMonthlyScorecard(emp, workMonthActuals, employeePeriodTypes));
     const expected = eligibleScopedEmployees.length;
     const submittedCount = submittedThisMonth.length;
     const totalBonus = submittedThisMonth.reduce((sum, sc) => sum + (sc.bonusAmount || 0), 0);
@@ -1612,7 +1614,7 @@ export default function ScorecardsApp() {
       actions,
       myLatest, myPrev, myRecent,
     };
-  }, [appData.scorecards, appData.rippling, appData.actuals, workMonth, effectiveProfile, allRipplingEmployees, missingActuals, missingCurrentTargets, myOwnScorecards]);
+  }, [appData.scorecards, appData.rippling, appData.actuals, workMonth, effectiveProfile, allRipplingEmployees, missingActuals, missingCurrentTargets, myOwnScorecards, employeePeriodTypes]);
 
   async function saveGoal(goal: Goal): Promise<Goal | null> {
     let savedGoal = goal;

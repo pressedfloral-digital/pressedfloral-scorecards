@@ -60,6 +60,19 @@ export function isBelowMinHours(hours: number | undefined): boolean {
   return hours != null && hours < MIN_HOURS_FOR_SCORECARD;
 }
 
+// Whether a month's scorecard is expected from this employee: they worked at least the minimum
+// hours and aren't set to quarterly scorecards (scorecard_period_type on their linked user
+// profile, as employeePeriodTypes maps it). Quarterly people submit once a quarter, so counting
+// them against a month makes every month look short.
+export function expectsMonthlyScorecard(
+  employee: Pick<Employee, "name" | "hoursWorked" | "isManager">,
+  monthActuals: ActualsByKey | undefined,
+  employeePeriodTypes: Record<string, "monthly" | "quarterly">
+): boolean {
+  if (employeePeriodTypes[employee.name] === "quarterly") return false;
+  return !isBelowMinHours(scorecardHours(employee, monthActuals));
+}
+
 function goalActiveForMonth(goal: Pick<Goal, "startMonth" | "endMonth">, month: string): boolean {
   if (goal.startMonth && goal.startMonth > month) return false;
   if (goal.endMonth && goal.endMonth <= month) return false;
