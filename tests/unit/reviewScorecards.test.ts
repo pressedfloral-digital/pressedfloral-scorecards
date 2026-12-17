@@ -30,12 +30,13 @@ describe("scorecardLabelsForMonths", () => {
 });
 
 describe("reviewScorecardFromRow", () => {
-  it("keeps only name, period, achievement and status", () => {
+  it("keeps only name, period, department, achievement and status", () => {
     const row = {
       id: 7,
       employee_name: "Jordan Lee",
       scorecard_month: "Q3 2026",
       period_type: "quarterly",
+      department: " Fulfillment ",
       weighted_achievement: "104.5",
       review_status: "approved",
       base_earnings: 9000,
@@ -46,6 +47,7 @@ describe("reviewScorecardFromRow", () => {
       scorecardMonth: "Q3 2026",
       months: ["2026-07", "2026-08", "2026-09"],
       periodType: "quarterly",
+      department: "Fulfillment",
       weightedAchievement: 104.5,
       status: "approved",
     });
@@ -58,6 +60,9 @@ describe("reviewScorecardFromRow", () => {
     expect(
       reviewScorecardFromRow({ employee_name: "A B", scorecard_month: "June 2026", weighted_achievement: null })
         ?.weightedAchievement,
+    ).toBeNull();
+    expect(
+      reviewScorecardFromRow({ employee_name: "A B", scorecard_month: "June 2026", department: "  " })?.department,
     ).toBeNull();
     expect(reviewScorecardFromRow({ employee_name: "", scorecard_month: "June 2026" })).toBeNull();
   });

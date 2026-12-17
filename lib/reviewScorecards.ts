@@ -6,8 +6,8 @@ import { scorecardPayrollMonths } from "./score";
  * scorecard achievement across the review period, so Manager Tools asks for
  * every scorecard covering a month range and averages them itself.
  *
- * Only what that needs leaves this app: name, period, achievement % and review
- * status. Never pay, hours, earnings, bonus or goal detail.
+ * Only what that needs leaves this app: name, period, department, achievement %
+ * and review status. Never pay, hours, earnings, bonus or goal detail.
  */
 
 const MONTH_NAMES = [
@@ -60,6 +60,8 @@ export interface ReviewScorecard {
   /** The yyyy-mm months it covers (one, or three for a quarter). */
   months: string[];
   periodType: "monthly" | "quarterly";
+  /** The department the scorecard was filed under, as saved with it. Null if blank. */
+  department: string | null;
   /** Weighted achievement %, e.g. 104.5. Null when it couldn't be read. */
   weightedAchievement: number | null;
   /**
@@ -74,6 +76,7 @@ export function reviewScorecardFromRow(row: Record<string, unknown>): ReviewScor
   const scorecardMonth = String(row.scorecard_month ?? "").trim();
   if (!employeeName || !scorecardMonth) return null;
   const achievement = Number(row.weighted_achievement);
+  const department = String(row.department ?? "").trim();
   const reviewStatus = String(row.review_status ?? "");
   const status: ReviewScorecardStatus =
     reviewStatus === "approved" || reviewStatus === "pending_review" || reviewStatus === "returned"
@@ -84,6 +87,7 @@ export function reviewScorecardFromRow(row: Record<string, unknown>): ReviewScor
     scorecardMonth,
     months: scorecardPayrollMonths(scorecardMonth),
     periodType: row.period_type === "quarterly" ? "quarterly" : "monthly",
+    department: department || null,
     weightedAchievement: row.weighted_achievement == null || !Number.isFinite(achievement) ? null : achievement,
     status,
   };
