@@ -2598,6 +2598,7 @@ export default function ScorecardsApp() {
               latestEmployees={latestRipplingEmployees}
               allEmployees={allRipplingEmployees}
               periodActuals={appData.actuals[formatMonthLabel(workMonth)] || {}}
+              scorecards={appData.scorecards}
               workMonth={workMonth}
             />
           )}
@@ -10200,6 +10201,7 @@ function WhatIfScreen(props: {
   latestEmployees: Employee[];
   allEmployees: Employee[];
   periodActuals: ActualsByKey;
+  scorecards: Scorecard[];
   workMonth: string;
 }) {
   const isUser = props.profile?.role === "user";
@@ -10207,7 +10209,19 @@ function WhatIfScreen(props: {
   const [selectedEmpName, setSelectedEmpName] = useState(defaultEmpName);
   const [earningsInput, setEarningsInput] = useState("");
   const [hourlyRateInput, setHourlyRateInput] = useState("");
+  const [bonusPctInput, setBonusPctInput] = useState("10");
   const [playGoals, setPlayGoals] = useState<PlayGoal[]>([]);
+  const monthLabel = formatMonthLabel(props.workMonth);
+  const quarterLabel = quarterKeyForMonth(props.workMonth);
+  // The employee's saved scorecards, newest first.
+  const empScorecards = useMemo(
+    () => props.scorecards
+      .filter((sc) => sc.employeeName === selectedEmpName)
+      .sort((a, b) => historyPeriodKey(b.scorecardMonth).localeCompare(historyPeriodKey(a.scorecardMonth))),
+    [props.scorecards, selectedEmpName]
+  );
+  // The saved scorecard for the work month (or its quarter, for quarterly people), if one exists.
+  const currentScorecard = empScorecards.find((sc) => sc.scorecardMonth === monthLabel || sc.scorecardMonth === quarterLabel);
   const teamEmployees = useMemo(
     () => scopedEmployeesForProfile(props.latestEmployees, props.profile, props.allEmployees),
     [props.latestEmployees, props.profile, props.allEmployees]
@@ -10223,15 +10237,9 @@ function WhatIfScreen(props: {
   }, [isUser, teamEmployees, props.latestEmployees, props.profile]);
   const selectedEmp = props.latestEmployees.find((e) => e.name === selectedEmpName);
 
-  useEffect(() => {
-    if (!selectedEmpName) {
-      setPlayGoals([]);
-      setEarningsInput("");
-      return;
-    }
-    const emp = props.latestEmployees.find((e) => e.name === selectedEmpName);
-    setEarningsInput("");
-    setHourlyRateInput(emp?.hourlyRate ? String(emp.hourlyRate) : "");
+  // Goals Bank goals that apply to the employee, with this period's targets/mins and the bank
+  // weights. Actuals are filled only when asked (the "Use current scorecard" fallback).
+  function goalsBankPlayGoals(emp: Employee | undefined, withActuals: boolean): PlayGoal[] {
     const applicable = props.allGoals.filter((g) => {
       if (g.goalTier === "company") return false; // company goals must be added manually
       if (g.goalTier === "department") return !g.department || g.department === emp?.department;
@@ -10241,29 +10249,53 @@ function WhatIfScreen(props: {
       }
       return false;
     });
-    setPlayGoals(applicable.map((g) => ({
-      id: g.id, name: g.name, goalTier: g.goalTier, location: g.location, department: g.department,
-      role: g.role, lowerBetter: g.lowerBetter, capped: g.capped, capPct: g.capPct,
-      target: String(g.goalValue || ""), min: String(g.minValue || ""), actual: "",
-      weight: "0"
-    })));
+    return applicable.map((g) => {
+      const tVal = props.periodActuals[metaKey("target", g)];
+      const mVal = props.periodActuals[metaKey("min", g)];
+      const aVal = withActuals && g.goalTier !== "individual" ? props.periodActuals[actualKey(g)] : null;
+      return {
+        id: g.id, name: g.name, goalTier: g.goalTier, location: g.location, department: g.department,
+        role: g.role, lowerBetter: g.lowerBetter, capped: g.capped, capPct: g.capPct,
+        target: tVal != null ? String(tVal) : String(g.goalValue || ""),
+        min: mVal != null ? String(mVal) : String(g.minValue || ""),
+        actual: aVal != null ? String(aVal) : "",
+        weight: g.weight != null && g.weight > 0 ? String(g.weight) : "0"
+      };
+    });
+  }
+
+  useEffect(() => {
+    if (!selectedEmpName) {
+      setPlayGoals([]);
+      setEarningsInput("");
+      setBonusPctInput("10");
+      return;
+    }
+    const emp = props.latestEmployees.find((e) => e.name === selectedEmpName);
+    setEarningsInput("");
+    setHourlyRateInput(emp?.hourlyRate ? String(emp.hourlyRate) : "");
+    // Bonus rate: this period's saved scorecard, else their most recent one, else the 10% default.
+    setBonusPctInput(String((currentScorecard ?? empScorecards[0])?.bonusPotentialPct || 10));
+    setPlayGoals(goalsBankPlayGoals(emp, false));
   }, [selectedEmpName]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const earnings = Number(earningsInput) || 0;
   const hourlyRate = Number(hourlyRateInput) || 0;
+  const bonusPct = bonusPctInput === "" ? 0 : Number(bonusPctInput) || 0;
   const impliedHours = hourlyRate > 0 && earnings > 0 ? earnings / hourlyRate : 0;
   const liveGoals = playGoals.map((pg) =>
     calculateGoal({
       goal: { name: pg.name, goalTier: pg.goalTier, location: pg.location, department: pg.department, role: pg.role, lowerBetter: pg.lowerBetter, capped: pg.capped, capPct: pg.capPct },
       target: Number(pg.target) || 0, min: Number(pg.min) || 0,
       actual: pg.actual === "" ? null : Number(pg.actual),
-      weight: Number(pg.weight) || 0, baseEarnings: earnings, bonusPotentialPct: 10
+      weight: Number(pg.weight) || 0, baseEarnings: earnings, bonusPotentialPct: bonusPct
     })
   );
   const totalWeight = playGoals.reduce((sum, pg) => sum + (Number(pg.weight) || 0), 0);
   const weightedAchievement = liveGoals.reduce((sum, g) => sum + g.weighted, 0);
   const cappedAch = bonusAchievement(liveGoals);
-  const bonusAmount = earnings * (cappedAch / 100) * 0.1;
+  const belowMinCount = liveGoals.filter((g) => g.actual != null && !g.metMin && g.weight > 0).length;
+  const bonusAmount = earnings * (cappedAch / 100) * (bonusPct / 100);
   const effectiveHourly = impliedHours > 0 ? (earnings + bonusAmount) / impliedHours : null;
 
   function updateGoal(id: string, field: keyof PlayGoal, value: string) {
@@ -10271,36 +10303,29 @@ function WhatIfScreen(props: {
   }
 
   function loadCurrentScorecard() {
+    const sc = currentScorecard;
+    if (sc) {
+      // Load the saved scorecard exactly as it stands: its goals (company ones and any the
+      // manager added or re-weighted), targets, mins, actuals, earnings and bonus rate.
+      setEarningsInput(sc.baseEarnings > 0 ? sc.baseEarnings.toFixed(2) : "");
+      if (sc.hourlyRate) setHourlyRateInput(String(sc.hourlyRate));
+      setBonusPctInput(String(sc.bonusPotentialPct || 10));
+      setPlayGoals(sc.goals.map((g, i) => ({
+        id: `saved-${i}-${g.name}`, name: g.name, goalTier: g.goalTier, location: g.location, department: g.department,
+        role: g.role, lowerBetter: g.lowerBetter, capped: g.capped, capPct: g.capPct,
+        target: String(g.target ?? ""), min: String(g.min ?? ""),
+        actual: g.actual != null ? String(g.actual) : "",
+        weight: String(g.weight ?? 0)
+      })));
+      return;
+    }
+    // No saved scorecard yet for this period: build one from Rippling pay and the Goals Bank.
     const emp = props.latestEmployees.find((e) => e.name === selectedEmpName);
     if (!emp) return;
-    // Pre-fill earnings from Rippling data
     const earnings = baseEarnings({ payType: emp.payType, hourlyRate: emp.hourlyRate, hours: emp.hoursWorked, annualPay: emp.annualPay, grossEarnings: emp.grossEarnings });
     if (earnings > 0) setEarningsInput(earnings.toFixed(2));
     if (emp.hourlyRate) setHourlyRateInput(String(emp.hourlyRate));
-    // Load goals with targets/mins/actuals from the current period actuals
-    const applicable = props.allGoals.filter((g) => {
-      if (g.goalTier === "company") return false;
-      if (g.goalTier === "department") return !g.department || g.department === emp.department;
-      if (g.goalTier === "individual") {
-        if (g.employeeName) return g.employeeName === emp.name;
-        return !g.role || g.role === emp.role;
-      }
-      return false;
-    });
-    setPlayGoals(applicable.map((g) => {
-      const tVal = props.periodActuals[metaKey("target", g)];
-      const mVal = props.periodActuals[metaKey("min", g)];
-      const aVal = g.goalTier !== "individual" ? props.periodActuals[actualKey(g)] : null;
-      return {
-        id: g.id, name: g.name, goalTier: g.goalTier, location: g.location, department: g.department,
-        role: g.role, lowerBetter: g.lowerBetter, capped: g.capped, capPct: g.capPct,
-        target: tVal != null ? String(tVal) : String(g.goalValue || ""),
-        min: mVal != null ? String(mVal) : String(g.minValue || ""),
-        actual: aVal != null ? String(aVal) : "",
-        // Weight comes from Goals Bank; no auto-distribution fallback.
-        weight: g.weight != null && g.weight > 0 ? String(g.weight) : ""
-      };
-    }));
+    setPlayGoals(goalsBankPlayGoals(emp, true));
   }
 
   return (
@@ -10332,12 +10357,17 @@ function WhatIfScreen(props: {
           <DrawerField label="Hourly rate" htmlFor="wi-hourly" className="w-[130px]">
             <Input id="wi-hourly" type="number" value={hourlyRateInput} onChange={(e) => setHourlyRateInput(e.target.value)} placeholder="0.00" className="tabular-nums" />
           </DrawerField>
+          <DrawerField label="Bonus potential %" htmlFor="wi-bonus-pct" className="w-[130px]">
+            <Input id="wi-bonus-pct" type="number" value={bonusPctInput} onChange={(e) => setBonusPctInput(e.target.value)} placeholder="10" className="tabular-nums" />
+          </DrawerField>
           {selectedEmpName && (
             <div className="flex flex-col gap-1 pb-1">
               <button
                 onClick={loadCurrentScorecard}
                 style={{ padding: "6px 14px", fontSize: "12px", fontFamily: "var(--sans)", fontWeight: 600, border: "1.5px solid var(--brick)", borderRadius: "var(--radius-sm)", background: "var(--brick-light)", color: "var(--brick)", cursor: "pointer", whiteSpace: "nowrap" }}
-                title={`Load goals, actuals, and earnings from ${formatMonthLabel(props.workMonth)}`}
+                title={currentScorecard
+                  ? `Load ${selectedEmpName}'s saved ${currentScorecard.scorecardMonth} scorecard: goals, weights, actuals, earnings and bonus rate`
+                  : `No saved ${monthLabel} scorecard yet: load Goals Bank goals, ${monthLabel} actuals and Rippling earnings`}
               >
                 ↓ Use current scorecard
               </button>
@@ -10426,7 +10456,7 @@ function WhatIfScreen(props: {
           <div className="flex flex-wrap items-center gap-2.5 border-t border-border px-3 py-3">
             <Button variant="outline" size="sm" className="text-[12px]" onClick={() => {
               setPlayGoals((prev) => [
-                ...prev.map((g) => ({ ...g, weight: "0" })),
+                ...prev,
                 { id: `custom-${Date.now()}`, name: "", goalTier: "individual" as const, lowerBetter: false, capped: "no" as const, capPct: 100, target: "", min: "", actual: "", weight: "0" }
               ]);
             }}>+ Add goal</Button>
@@ -10442,7 +10472,14 @@ function WhatIfScreen(props: {
           <h2 className="mb-3 text-[13px] font-semibold text-foreground">Live results</h2>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             <KpiTile label="Base earnings" value={formatCurrency(earnings)} />
-            <KpiTile label="Weighted achievement" value={`${weightedAchievement.toFixed(1)}%`} sub={weightedAchievement > 200 ? "bonus capped at 200%" : undefined} accent />
+            <KpiTile
+              label="Bonus achievement"
+              value={`${cappedAch.toFixed(1)}%`}
+              sub={belowMinCount > 0
+                ? `Overall ${weightedAchievement.toFixed(1)}% — ${belowMinCount === 1 ? "1 goal below min doesn't" : `${belowMinCount} goals below min don't`} pay`
+                : weightedAchievement > 200 ? `Overall ${weightedAchievement.toFixed(1)}% — bonus capped at 200%` : undefined}
+              accent
+            />
             <KpiTile label="Estimated bonus" value={formatCurrency(bonusAmount)} accent />
             <KpiTile label="Total pay" value={formatCurrency(earnings + bonusAmount)} />
             {effectiveHourly !== null && <KpiTile label="Effective hourly" value={`$${effectiveHourly.toFixed(2)}/hr`} />}
