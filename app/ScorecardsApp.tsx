@@ -10303,6 +10303,9 @@ function WhatIfScreen(props: {
   // Pay from the latest earlier Rippling upload, offered (never filled in automatically) when the
   // period's own payroll isn't uploaded yet.
   const [earlierPay, setEarlierPay] = useState<{ label: string; amount: number } | null>(null);
+  // Quarter months left out of the loaded earnings, and the amount they were left out of, so the
+  // note shows only while the field still holds that amount.
+  const [payGaps, setPayGaps] = useState<{ amount: string; counted: string[]; notInUpload: string[]; notUploaded: string[] } | null>(null);
   const [hourlyRateInput, setHourlyRateInput] = useState("");
   const [bonusPctInput, setBonusPctInput] = useState("10");
   const [playGoals, setPlayGoals] = useState<PlayGoal[]>([]);
@@ -10388,6 +10391,7 @@ function WhatIfScreen(props: {
     const emp = props.latestEmployees.find((e) => e.name === selectedEmpName);
     setEarningsInput("");
     setEarlierPay(null);
+    setPayGaps(null);
     setHourlyRateInput(emp?.hourlyRate ? String(emp.hourlyRate) : "");
     // Bonus rate: this period's saved scorecard, else their most recent one, else the 10% default.
     setBonusPctInput(String((currentScorecard ?? empScorecards[0])?.bonusPotentialPct || 10));
@@ -10424,6 +10428,7 @@ function WhatIfScreen(props: {
       // actuals, weights, earnings and bonus rate. Targets and mins come from Goals & Actuals so
       // later target changes show; the saved values stand in only where Goals & Actuals has none.
       setEarlierPay(null);
+      setPayGaps(null);
       setEarningsInput(sc.baseEarnings > 0 ? sc.baseEarnings.toFixed(2) : "");
       if (sc.hourlyRate) setHourlyRateInput(String(sc.hourlyRate));
       setBonusPctInput(String(sc.bonusPotentialPct || 10));
@@ -10451,16 +10456,30 @@ function WhatIfScreen(props: {
     // that month's upload. Without it, the latest earlier upload is offered as a choice.
     const payOf = (row: Employee) => baseEarnings({ payType: row.payType, hourlyRate: row.hourlyRate, hours: row.hoursWorked, annualPay: row.annualPay, grossEarnings: row.grossEarnings, periodType: "monthly" });
     let earnings = 0;
+    let gaps: { counted: string[]; notInUpload: string[]; notUploaded: string[] } | null = null;
     if (emp.manual) {
       earnings = baseEarnings({ payType: emp.payType, hourlyRate: emp.hourlyRate, hours: emp.hoursWorked, annualPay: emp.annualPay, grossEarnings: emp.grossEarnings, periodType });
     } else if (periodType === "quarterly") {
-      earnings = sumQuarterlyEmployee({ employeeName: emp.name, qMonths: scorecardPayrollMonths(quarterLabel), ripplingByMonth: props.rippling }).quarterlyEarnings ?? 0;
+      const qMonths = scorecardPayrollMonths(quarterLabel);
+      const q = sumQuarterlyEmployee({ employeeName: emp.name, qMonths, ripplingByMonth: props.rippling });
+      earnings = q.quarterlyEarnings ?? 0;
+      if (q.missingMonths.length > 0) {
+        // A month with an upload that doesn't include this person is a data gap; a month with no
+        // upload at all just hasn't been loaded yet.
+        const uploaded = (m: string) => (props.rippling[m] || []).length > 0;
+        gaps = {
+          counted: qMonths.filter((m) => !q.missingMonths.includes(m)),
+          notInUpload: q.missingMonths.filter(uploaded),
+          notUploaded: q.missingMonths.filter((m) => !uploaded(m))
+        };
+      }
     } else {
       const own = (props.rippling[periodIso] || []).find((e) => e.name === emp.name);
       if (own) earnings = payOf(own);
     }
     setEarningsInput(earnings > 0 ? earnings.toFixed(2) : "");
     setEarlierPay(null);
+    setPayGaps(earnings > 0 && gaps ? { amount: earnings.toFixed(2), ...gaps } : null);
     if (earnings <= 0 && !emp.manual) {
       const periodStart = periodType === "quarterly" ? quarterToIsoMonth(quarterLabel) : periodIso;
       const earlierMonth = Object.keys(props.rippling).sort().reverse()
@@ -10508,6 +10527,21 @@ function WhatIfScreen(props: {
                 Use {earlierPay.label} pay ({formatCurrency(earlierPay.amount)})
               </button>
             )}
+            {payGaps && earningsInput === payGaps.amount && (() => {
+              const names = (ms: string[]) => ms.map((m) => formatMonthLabel(m).split(" ")[0]).join(" and ");
+              const parts = [
+                payGaps.notInUpload.length > 0 && `not in ${names(payGaps.notInUpload)} payroll`,
+                payGaps.notUploaded.length > 0 && `${names(payGaps.notUploaded)} not uploaded yet`
+              ].filter(Boolean).join("; ");
+              return (
+                <p
+                  className="absolute left-0 top-full mt-1 whitespace-nowrap text-[11px] text-amber-600 dark:text-amber-400"
+                  title={`${periodLabel} earnings add up only the months with a Rippling upload that includes this person.`}
+                >
+                  {names(payGaps.counted)} only: {parts}
+                </p>
+              );
+            })()}
           </DrawerField>
           <DrawerField label="Hourly rate" htmlFor="wi-hourly" className="w-[130px]">
             <Input id="wi-hourly" type="number" value={hourlyRateInput} onChange={(e) => setHourlyRateInput(e.target.value)} placeholder="0.00" className="tabular-nums" />
