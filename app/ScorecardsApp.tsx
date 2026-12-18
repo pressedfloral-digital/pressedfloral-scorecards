@@ -561,7 +561,8 @@ export default function ScorecardsApp() {
     goal: "",
     employees: [],
     teamStatus: "current",
-    periodType: "all"
+    periodType: "all",
+    flaggedOnly: false
   });
   const [historyView, setHistoryView] = useState<HistoryView>("table");
 
@@ -1451,6 +1452,7 @@ export default function ScorecardsApp() {
 
   const filteredHistory = useMemo(() => {
     return historyScorecards.filter((scorecard) => {
+      if (historyFilters.flaggedOnly && !scorecard.flag120) return false;
       if (historyFilters.period && scorecard.scorecardMonth !== historyFilters.period) return false;
       if (historyFilters.location && scorecard.location !== historyFilters.location) return false;
       if (historyFilters.departments.length && !historyFilters.departments.includes(scorecard.department || "")) return false;
@@ -1579,7 +1581,9 @@ export default function ScorecardsApp() {
     const avgAchievement = submittedThisMonth.length
       ? submittedThisMonth.reduce((sum, sc) => sum + (sc.weightedAchievement || 0), 0) / submittedThisMonth.length
       : 0;
-    const flags = submittedThisMonth.filter((sc) => sc.flag120).length;
+    // Pending and returned scorecards aren't in Historical Data yet, so count only the flags
+    // the tile's link can show.
+    const flags = submittedThisMonth.filter((sc) => sc.flag120 && isFinalizedForHistory(sc)).length;
     const recent = [...scopedScorecards]
       .sort((a, b) => (b.submittedAt || "").localeCompare(a.submittedAt || ""))
       .slice(0, 5);
@@ -2464,7 +2468,19 @@ export default function ScorecardsApp() {
         banner={viewAsBanner}
       >
         <main>
-          {mode === "landing" && <DashboardScreen data={dashboard} profile={effectiveProfile} onMode={mountScreen} />}
+          {mode === "landing" && (
+            <DashboardScreen
+              data={dashboard}
+              profile={effectiveProfile}
+              onMode={mountScreen}
+              onReviewFlags={() => {
+                // Open Historical Data narrowed to this month's 120%+ scorecards, whoever they're for.
+                setHistoryFilters({ period: dashboard.workMonthLabel, search: "", location: "", departments: [], goal: "", employees: [], teamStatus: "all", periodType: "all", flaggedOnly: true });
+                setHistoryView("table");
+                mountScreen("history");
+              }}
+            />
+          )}
           {mode === "personal" && (
             <div className="screen active">
               <div>
@@ -3286,7 +3302,7 @@ function RecentScorecards({ title, items, onMode, emptyText, hideName }: {
   );
 }
 
-function ManagerDashboard({ data, onMode }: { data: DashboardData; onMode: (mode: Screen) => void }) {
+function ManagerDashboard({ data, onMode, onReviewFlags }: { data: DashboardData; onMode: (mode: Screen) => void; onReviewFlags: () => void }) {
   const submittedPct = data.expected > 0 ? Math.round((data.submittedCount / data.expected) * 100) : 0;
   return (
     <>
@@ -3334,7 +3350,7 @@ function ManagerDashboard({ data, onMode }: { data: DashboardData; onMode: (mode
         </KpiTile>
         <KpiTile label="Total bonus" value={formatCurrency(data.totalBonus)} sub={data.workMonthLabel} />
         <KpiTile label="Avg achievement" value={`${Math.round(data.avgAchievement)}%`} sub="weighted, submitted" />
-        <KpiTile label="Flags to review" value={data.flags} sub="over 120% achieved" accent={data.flags > 0} onClick={() => onMode("history")} />
+        <KpiTile label="Flags to review" value={data.flags} sub="over 120% achieved" accent={data.flags > 0} onClick={onReviewFlags} />
       </div>
 
       <RecentScorecards title="Recent scorecards" items={data.recent} onMode={onMode} emptyText="No scorecards submitted yet." />
@@ -3392,10 +3408,11 @@ function PersonalDashboard({ data, onMode }: { data: DashboardData; onMode: (mod
   );
 }
 
-function DashboardScreen({ data, profile, onMode }: {
+function DashboardScreen({ data, profile, onMode, onReviewFlags }: {
   data: DashboardData;
   profile: ManagerProfile | null;
   onMode: (mode: Screen) => void;
+  onReviewFlags: () => void;
 }) {
   const isUser = profile?.role === "user";
   const displayName = profile?.linkedEmployeeName || profile?.email?.split("@")[0] || "there";
@@ -3417,7 +3434,7 @@ function DashboardScreen({ data, profile, onMode }: {
           </p>
         </div>
 
-        {isUser ? <PersonalDashboard data={data} onMode={onMode} /> : <ManagerDashboard data={data} onMode={onMode} />}
+        {isUser ? <PersonalDashboard data={data} onMode={onMode} /> : <ManagerDashboard data={data} onMode={onMode} onReviewFlags={onReviewFlags} />}
 
         <button onClick={() => onMode("guide")} className="flex items-center gap-2 self-start text-[12.5px] font-medium text-muted-foreground transition-colors hover:text-primary">
           <Info className="size-4" /> New here? Read the How-To guide
@@ -7581,6 +7598,17 @@ function HistoryScreen(props: {
       </SelectContent>
     </Select>
   );
+  const flaggedToggle = (
+    <Button
+      variant={props.filters.flaggedOnly ? "default" : "outline"}
+      size="sm"
+      className="h-8 text-[12px]"
+      aria-pressed={props.filters.flaggedOnly}
+      onClick={() => props.onFilters({ ...props.filters, flaggedOnly: !props.filters.flaggedOnly })}
+    >
+      <AlertTriangle className="size-3.5" /> 120%+ only
+    </Button>
+  );
   const employeePicker = (triggerClassName: string) => (
     <MultiSelectDropdown
       label="All employees"
@@ -7709,6 +7737,7 @@ function HistoryScreen(props: {
                 {teamStatusPicker}
                 {periodTypePicker}
                 {employeePicker("min-w-[9rem]")}
+                {flaggedToggle}
                 <Select value={props.filters.period || ALL_LOCATIONS} onValueChange={(v) => props.onFilters({ ...props.filters, period: v === ALL_LOCATIONS ? "" : v })}>
                   <SelectTrigger size="sm" className="min-w-[8rem] text-[12px]"><SelectValue /></SelectTrigger>
                   <SelectContent>
@@ -7758,7 +7787,10 @@ function HistoryScreen(props: {
               <TableBody className="[&_td]:px-3 [&_td]:py-2.5">
                 {props.scorecards.map((sc) => (
                   <TableRow key={sc.id}>
-                    <TableCell className="font-medium text-foreground">{sc.employeeName}</TableCell>
+                    <TableCell className="font-medium text-foreground">
+                      {sc.employeeName}
+                      {sc.flag120 && <Badge variant="accent" className="ml-2 align-middle"><AlertTriangle />120%+</Badge>}
+                    </TableCell>
                     <TableCell className="text-muted-foreground">{sc.scorecardMonth}</TableCell>
                     <TableCell className="text-muted-foreground">{sc.department}</TableCell>
                     <TableCell className="text-muted-foreground">{sc.location}</TableCell>
@@ -7789,6 +7821,7 @@ function HistoryScreen(props: {
                 {teamStatusPicker}
                 {periodTypePicker}
                 {employeePicker("min-w-[9rem]")}
+                {flaggedToggle}
                 <Select value={props.filters.period || ALL_LOCATIONS} onValueChange={(v) => props.onFilters({ ...props.filters, period: v === ALL_LOCATIONS ? "" : v })}>
                   <SelectTrigger size="sm" className="min-w-[8rem] text-[12px]"><SelectValue /></SelectTrigger>
                   <SelectContent>

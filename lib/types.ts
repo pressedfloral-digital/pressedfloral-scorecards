@@ -190,5 +190,6 @@ export type HistoryFilters = {
   employees: string[]; // empty = all employees
   teamStatus: "current" | "former" | "all"; // current = in the latest Rippling upload
   periodType: "all" | "monthly" | "quarterly";
+  flaggedOnly: boolean; // only scorecards with a goal at 120%+ achieved
 };
 
