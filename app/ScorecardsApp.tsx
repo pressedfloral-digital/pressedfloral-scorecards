@@ -2598,6 +2598,8 @@ export default function ScorecardsApp() {
               latestEmployees={latestRipplingEmployees}
               allEmployees={allRipplingEmployees}
               periodActuals={appData.actuals[formatMonthLabel(workMonth)] || {}}
+              quarterActuals={appData.actuals[quarterKeyForMonth(workMonth)] || {}}
+              goalAssignments={appData.goalAssignments}
               scorecards={appData.scorecards}
               workMonth={workMonth}
             />
@@ -10201,6 +10203,8 @@ function WhatIfScreen(props: {
   latestEmployees: Employee[];
   allEmployees: Employee[];
   periodActuals: ActualsByKey;
+  quarterActuals: ActualsByKey;
+  goalAssignments: GoalAssignment[];
   scorecards: Scorecard[];
   workMonth: string;
 }) {
@@ -10237,11 +10241,30 @@ function WhatIfScreen(props: {
   }, [isUser, teamEmployees, props.latestEmployees, props.profile]);
   const selectedEmp = props.latestEmployees.find((e) => e.name === selectedEmpName);
 
-  // Goals Bank goals that apply to the employee, with this period's targets/mins and the bank
-  // weights. Actuals are filled only when asked (the "Use current scorecard" fallback).
+  // Goals & Actuals for the goal's own period: quarterly goals live under the quarter
+  // (e.g. "Q4 2026"), monthly ones under the work month.
+  function actualsFor(g: Pick<Goal, "periodType">): ActualsByKey {
+    return g.periodType === "quarterly" ? props.quarterActuals : props.periodActuals;
+  }
+
+  // The Goals Bank goal a saved scorecard goal came from, so its Goals & Actuals keys can be
+  // read. Same tier/name/location/department; an employee-assigned goal beats a role match.
+  function bankGoalFor(sg: ScorecardGoal, employeeName: string): Goal | undefined {
+    const candidates = props.allGoals.filter((g) =>
+      g.goalTier === sg.goalTier && g.name === sg.name &&
+      (g.location || "") === (sg.location || "") && (g.department || "") === (sg.department || "")
+    );
+    return candidates.find((g) => g.employeeName === employeeName)
+      ?? candidates.find((g) => !g.employeeName && (g.role || "") === (sg.role || ""))
+      ?? candidates.find((g) => !g.employeeName);
+  }
+
+  // Goals Bank goals that apply to the employee, plus company goals assigned to them this month,
+  // with Goals & Actuals targets/mins (Goals Bank defaults when unset) and the bank weights.
+  // Actuals are filled only when asked (the "Use current scorecard" fallback).
   function goalsBankPlayGoals(emp: Employee | undefined, withActuals: boolean): PlayGoal[] {
     const applicable = props.allGoals.filter((g) => {
-      if (g.goalTier === "company") return false; // company goals must be added manually
+      if (g.goalTier === "company") return false; // company goals come from assignments below
       if (g.goalTier === "department") return !g.department || g.department === emp?.department;
       if (g.goalTier === "individual") {
         if (g.employeeName) return g.employeeName === emp?.name; // new: match by name
@@ -10249,10 +10272,19 @@ function WhatIfScreen(props: {
       }
       return false;
     });
-    return applicable.map((g) => {
-      const tVal = props.periodActuals[metaKey("target", g)];
-      const mVal = props.periodActuals[metaKey("min", g)];
-      const aVal = withActuals && g.goalTier !== "individual" ? props.periodActuals[actualKey(g)] : null;
+    const seen = new Set(applicable.map((g) => g.id));
+    const assignedCompany = emp
+      ? props.goalAssignments
+          .filter((a) => a.employeeName === emp.name && goalActiveForMonth({ startMonth: a.startMonth, endMonth: a.endMonth } as Goal, props.workMonth))
+          .map((a) => props.allGoals.find((g) => g.id === a.goalId))
+          .filter((g): g is Goal => !!g && g.goalTier === "company" && goalActiveForMonth(g, props.workMonth))
+          .filter((g) => (seen.has(g.id) ? false : (seen.add(g.id), true)))
+      : [];
+    return [...applicable, ...assignedCompany].map((g) => {
+      const period = actualsFor(g);
+      const tVal = period[metaKey("target", g)];
+      const mVal = period[metaKey("min", g)];
+      const aVal = withActuals && g.goalTier !== "individual" ? period[actualKey(g)] : null;
       return {
         id: g.id, name: g.name, goalTier: g.goalTier, location: g.location, department: g.department,
         role: g.role, lowerBetter: g.lowerBetter, capped: g.capped, capPct: g.capPct,
@@ -10305,18 +10337,27 @@ function WhatIfScreen(props: {
   function loadCurrentScorecard() {
     const sc = currentScorecard;
     if (sc) {
-      // Load the saved scorecard exactly as it stands: its goals (company ones and any the
-      // manager added or re-weighted), targets, mins, actuals, earnings and bonus rate.
+      // Load the saved scorecard's goals (company ones and any the manager added or re-weighted),
+      // actuals, weights, earnings and bonus rate. Targets and mins come from Goals & Actuals so
+      // later target changes show; the saved values stand in only where Goals & Actuals has none.
       setEarningsInput(sc.baseEarnings > 0 ? sc.baseEarnings.toFixed(2) : "");
       if (sc.hourlyRate) setHourlyRateInput(String(sc.hourlyRate));
       setBonusPctInput(String(sc.bonusPotentialPct || 10));
-      setPlayGoals(sc.goals.map((g, i) => ({
-        id: `saved-${i}-${g.name}`, name: g.name, goalTier: g.goalTier, location: g.location, department: g.department,
-        role: g.role, lowerBetter: g.lowerBetter, capped: g.capped, capPct: g.capPct,
-        target: String(g.target ?? ""), min: String(g.min ?? ""),
-        actual: g.actual != null ? String(g.actual) : "",
-        weight: String(g.weight ?? 0)
-      })));
+      setPlayGoals(sc.goals.map((g, i) => {
+        // Cross-department split goals carry their own split targets; keep those as saved.
+        const bankGoal = g.split ? undefined : bankGoalFor(g, sc.employeeName);
+        const period = bankGoal ? actualsFor(bankGoal) : undefined;
+        const tVal = bankGoal && period ? period[metaKey("target", bankGoal)] : null;
+        const mVal = bankGoal && period ? period[metaKey("min", bankGoal)] : null;
+        return {
+          id: `saved-${i}-${g.name}`, name: g.name, goalTier: g.goalTier, location: g.location, department: g.department,
+          role: g.role, lowerBetter: g.lowerBetter, capped: g.capped, capPct: g.capPct,
+          target: tVal != null ? String(tVal) : String(g.target ?? ""),
+          min: mVal != null ? String(mVal) : String(g.min ?? ""),
+          actual: g.actual != null ? String(g.actual) : "",
+          weight: String(g.weight ?? 0)
+        };
+      }));
       return;
     }
     // No saved scorecard yet for this period: build one from Rippling pay and the Goals Bank.
@@ -10366,7 +10407,7 @@ function WhatIfScreen(props: {
                 onClick={loadCurrentScorecard}
                 style={{ padding: "6px 14px", fontSize: "12px", fontFamily: "var(--sans)", fontWeight: 600, border: "1.5px solid var(--brick)", borderRadius: "var(--radius-sm)", background: "var(--brick-light)", color: "var(--brick)", cursor: "pointer", whiteSpace: "nowrap" }}
                 title={currentScorecard
-                  ? `Load ${selectedEmpName}'s saved ${currentScorecard.scorecardMonth} scorecard: goals, weights, actuals, earnings and bonus rate`
+                  ? `Load ${selectedEmpName}'s saved ${currentScorecard.scorecardMonth} scorecard (goals, weights, actuals, earnings and bonus rate) with targets and minimums from Goals & Actuals`
                   : `No saved ${monthLabel} scorecard yet: load Goals Bank goals, ${monthLabel} actuals and Rippling earnings`}
               >
                 ↓ Use current scorecard
