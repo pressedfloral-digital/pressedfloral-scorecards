@@ -2603,6 +2603,7 @@ export default function ScorecardsApp() {
               employeePeriodTypes={employeePeriodTypes}
               scorecards={appData.scorecards}
               month={currentMonthValue()}
+              rippling={appData.rippling}
             />
           )}
           {mode === "users" && (
@@ -10258,6 +10259,8 @@ function WhatIfScreen(props: {
   scorecards: Scorecard[];
   // The calendar month What If opens on (this month, as Team Scorecards does).
   month: string;
+  // Rippling uploads by month ("YYYY-MM"), for quarterly earnings.
+  rippling: Record<string, Employee[]>;
 }) {
   const ratioTierTargets = React.useContext(RatioTierTargetsContext);
   const isUser = props.profile?.role === "user";
@@ -10405,7 +10408,14 @@ function WhatIfScreen(props: {
     // No saved scorecard yet for this period: build it as Team Scorecards does, with Rippling pay.
     const emp = props.latestEmployees.find((e) => e.name === selectedEmpName);
     if (!emp) return;
-    const earnings = baseEarnings({ payType: emp.payType, hourlyRate: emp.hourlyRate, hours: emp.hoursWorked, annualPay: emp.annualPay, grossEarnings: emp.grossEarnings });
+    // Quarterly cards add up the quarter's uploaded months, each priced by its own pay basis, as
+    // Team Scorecards does; monthly cards use the latest upload.
+    const quarterPay = periodType === "quarterly" && !emp.manual
+      ? sumQuarterlyEmployee({ employeeName: emp.name, qMonths: scorecardPayrollMonths(quarterLabel), ripplingByMonth: props.rippling })
+      : null;
+    const earnings = quarterPay
+      ? (quarterPay.quarterlyEarnings ?? 0)
+      : baseEarnings({ payType: emp.payType, hourlyRate: emp.hourlyRate, hours: emp.hoursWorked, annualPay: emp.annualPay, grossEarnings: emp.grossEarnings, periodType });
     if (earnings > 0) setEarningsInput(earnings.toFixed(2));
     if (emp.hourlyRate) setHourlyRateInput(String(emp.hourlyRate));
     setPlayGoals(scorecardPlayGoals(emp, true));
