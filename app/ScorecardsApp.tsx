@@ -10267,6 +10267,9 @@ function WhatIfScreen(props: {
   const defaultEmpName = isUser ? (props.profile?.linkedEmployeeName || "") : "";
   const [selectedEmpName, setSelectedEmpName] = useState(defaultEmpName);
   const [earningsInput, setEarningsInput] = useState("");
+  // Pay from the latest earlier Rippling upload, offered (never filled in automatically) when the
+  // period's own payroll isn't uploaded yet.
+  const [earlierPay, setEarlierPay] = useState<{ label: string; amount: number } | null>(null);
   const [hourlyRateInput, setHourlyRateInput] = useState("");
   const [bonusPctInput, setBonusPctInput] = useState("10");
   const [playGoals, setPlayGoals] = useState<PlayGoal[]>([]);
@@ -10351,6 +10354,7 @@ function WhatIfScreen(props: {
     }
     const emp = props.latestEmployees.find((e) => e.name === selectedEmpName);
     setEarningsInput("");
+    setEarlierPay(null);
     setHourlyRateInput(emp?.hourlyRate ? String(emp.hourlyRate) : "");
     // Bonus rate: this period's saved scorecard, else their most recent one, else the 10% default.
     setBonusPctInput(String((currentScorecard ?? empScorecards[0])?.bonusPotentialPct || 10));
@@ -10386,6 +10390,7 @@ function WhatIfScreen(props: {
       // Load the saved scorecard's goals (company ones and any the manager added or re-weighted),
       // actuals, weights, earnings and bonus rate. Targets and mins come from Goals & Actuals so
       // later target changes show; the saved values stand in only where Goals & Actuals has none.
+      setEarlierPay(null);
       setEarningsInput(sc.baseEarnings > 0 ? sc.baseEarnings.toFixed(2) : "");
       if (sc.hourlyRate) setHourlyRateInput(String(sc.hourlyRate));
       setBonusPctInput(String(sc.bonusPotentialPct || 10));
@@ -10408,15 +10413,29 @@ function WhatIfScreen(props: {
     // No saved scorecard yet for this period: build it as Team Scorecards does, with Rippling pay.
     const emp = props.latestEmployees.find((e) => e.name === selectedEmpName);
     if (!emp) return;
-    // Quarterly cards add up the quarter's uploaded months, each priced by its own pay basis, as
-    // Team Scorecards does; monthly cards use the latest upload.
-    const quarterPay = periodType === "quarterly" && !emp.manual
-      ? sumQuarterlyEmployee({ employeeName: emp.name, qMonths: scorecardPayrollMonths(quarterLabel), ripplingByMonth: props.rippling })
-      : null;
-    const earnings = quarterPay
-      ? (quarterPay.quarterlyEarnings ?? 0)
-      : baseEarnings({ payType: emp.payType, hourlyRate: emp.hourlyRate, hours: emp.hoursWorked, annualPay: emp.annualPay, grossEarnings: emp.grossEarnings, periodType });
-    if (earnings > 0) setEarningsInput(earnings.toFixed(2));
+    // Earnings fill in only from the period's own payroll, as Team Scorecards does: quarterly cards
+    // add up the quarter's uploaded months (each priced by its own pay basis), monthly cards use
+    // that month's upload. Without it, the latest earlier upload is offered as a choice.
+    const payOf = (row: Employee) => baseEarnings({ payType: row.payType, hourlyRate: row.hourlyRate, hours: row.hoursWorked, annualPay: row.annualPay, grossEarnings: row.grossEarnings, periodType: "monthly" });
+    let earnings = 0;
+    if (emp.manual) {
+      earnings = baseEarnings({ payType: emp.payType, hourlyRate: emp.hourlyRate, hours: emp.hoursWorked, annualPay: emp.annualPay, grossEarnings: emp.grossEarnings, periodType });
+    } else if (periodType === "quarterly") {
+      earnings = sumQuarterlyEmployee({ employeeName: emp.name, qMonths: scorecardPayrollMonths(quarterLabel), ripplingByMonth: props.rippling }).quarterlyEarnings ?? 0;
+    } else {
+      const own = (props.rippling[periodIso] || []).find((e) => e.name === emp.name);
+      if (own) earnings = payOf(own);
+    }
+    setEarningsInput(earnings > 0 ? earnings.toFixed(2) : "");
+    setEarlierPay(null);
+    if (earnings <= 0 && !emp.manual) {
+      const periodStart = periodType === "quarterly" ? quarterToIsoMonth(quarterLabel) : periodIso;
+      const earlierMonth = Object.keys(props.rippling).sort().reverse()
+        .find((m) => m < periodStart && (props.rippling[m] || []).some((e) => e.name === emp.name));
+      const row = earlierMonth ? props.rippling[earlierMonth].find((e) => e.name === emp.name) : undefined;
+      const amount = row ? payOf(row) : 0;
+      if (earlierMonth && amount > 0) setEarlierPay({ label: formatMonthLabel(earlierMonth), amount });
+    }
     if (emp.hourlyRate) setHourlyRateInput(String(emp.hourlyRate));
     setPlayGoals(scorecardPlayGoals(emp, true));
   }
@@ -10444,8 +10463,18 @@ function WhatIfScreen(props: {
               <div className="flex h-9 items-center rounded-md border border-input bg-muted/50 px-3 text-[13px] text-foreground">{props.profile.linkedEmployeeName}</div>
             </DrawerField>
           )}
-          <DrawerField label="Base earnings" htmlFor="wi-earnings" className="w-[140px]">
+          <DrawerField label="Base earnings" htmlFor="wi-earnings" className="relative w-[140px]">
             <Input id="wi-earnings" type="number" value={earningsInput} onChange={(e) => setEarningsInput(e.target.value)} placeholder="0.00" className="tabular-nums" />
+            {earlierPay && earningsInput === "" && (
+              <button
+                type="button"
+                onClick={() => setEarningsInput(earlierPay.amount.toFixed(2))}
+                className="absolute left-0 top-full mt-1 whitespace-nowrap text-left text-[11px] font-medium text-primary underline-offset-2 hover:underline"
+                title={`No ${periodLabel} payroll uploaded yet. Use ${earlierPay.label}'s Rippling pay instead.`}
+              >
+                Use {earlierPay.label} pay ({formatCurrency(earlierPay.amount)})
+              </button>
+            )}
           </DrawerField>
           <DrawerField label="Hourly rate" htmlFor="wi-hourly" className="w-[130px]">
             <Input id="wi-hourly" type="number" value={hourlyRateInput} onChange={(e) => setHourlyRateInput(e.target.value)} placeholder="0.00" className="tabular-nums" />
