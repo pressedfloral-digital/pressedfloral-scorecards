@@ -2935,8 +2935,9 @@ function PersonalScorecardPanel({
       return deptMatch && (!g.role || !myEmployee.role || g.role === myEmployee.role);
     });
 
-    // 2. Add company goals individually assigned to this employee for this month.
-    // A goal can have more than one assignment row covering the same month (e.g. a
+    // 2. Add company goals individually assigned to this employee for this month, for this
+    // card's period type only (as Team Scorecards does), so a monthly assignment stays off a
+    // quarterly card. A goal can have more than one assignment row covering the same month (e.g. a
     // re-assignment that duplicated an existing one) — dedupe by goal id so it only
     // shows up once regardless of how many assignment rows reference it.
     const assignedCompanyGoalIds = new Set<string>();
@@ -2945,6 +2946,7 @@ function PersonalScorecardPanel({
           .filter((a) => a.employeeName === myEmployee.name && goalActiveForMonth({ startMonth: a.startMonth, endMonth: a.endMonth } as Goal, month))
           .map((a) => allGoals.find((g) => g.id === a.goalId))
           .filter((g): g is Goal => !!g && g.goalTier === "company" && goalActiveForMonth(g, month))
+          .filter((g) => (isQuarterly ? g.periodType === "quarterly" : g.periodType !== "quarterly"))
           .filter((g) => (assignedCompanyGoalIds.has(g.id) ? false : (assignedCompanyGoalIds.add(g.id), true)))
       : [];
     const baseIds = new Set(baseGoals.map((g) => g.id));
