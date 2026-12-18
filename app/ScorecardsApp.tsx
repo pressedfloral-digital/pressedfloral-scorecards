@@ -2602,7 +2602,7 @@ export default function ScorecardsApp() {
               employeeScorecardSettings={appData.employeeScorecardSettings}
               employeePeriodTypes={employeePeriodTypes}
               scorecards={appData.scorecards}
-              workMonth={workMonth}
+              month={currentMonthValue()}
             />
           )}
           {mode === "users" && (
@@ -10256,7 +10256,8 @@ function WhatIfScreen(props: {
   employeeScorecardSettings: EmployeeScorecardSettings[];
   employeePeriodTypes: Record<string, "monthly" | "quarterly">;
   scorecards: Scorecard[];
-  workMonth: string;
+  // The calendar month What If opens on (this month, as Team Scorecards does).
+  month: string;
 }) {
   const ratioTierTargets = React.useContext(RatioTierTargetsContext);
   const isUser = props.profile?.role === "user";
@@ -10266,8 +10267,8 @@ function WhatIfScreen(props: {
   const [hourlyRateInput, setHourlyRateInput] = useState("");
   const [bonusPctInput, setBonusPctInput] = useState("10");
   const [playGoals, setPlayGoals] = useState<PlayGoal[]>([]);
-  const monthLabel = formatMonthLabel(props.workMonth);
-  const quarterLabel = quarterKeyForMonth(props.workMonth);
+  const monthLabel = formatMonthLabel(props.month);
+  const quarterLabel = quarterKeyForMonth(props.month);
   // The employee's saved scorecards, newest first.
   const empScorecards = useMemo(
     () => props.scorecards
@@ -10279,7 +10280,7 @@ function WhatIfScreen(props: {
   const periodType: "monthly" | "quarterly" = props.employeePeriodTypes[selectedEmpName] === "quarterly" ? "quarterly" : "monthly";
   const periodLabel = periodType === "quarterly" ? quarterLabel : monthLabel;
   // Team Scorecards' period: a quarter is keyed by its first month.
-  const periodIso = periodType === "quarterly" ? quarterToIsoMonth(quarterLabel) : props.workMonth;
+  const periodIso = periodType === "quarterly" ? quarterToIsoMonth(quarterLabel) : props.month;
   // Goals & Actuals as Team Scorecards reads it: the month's entries plus the quarter's.
   const periodActuals: ActualsByKey = {
     ...(props.allActuals[formatMonthLabel(periodIso)] || {}),
