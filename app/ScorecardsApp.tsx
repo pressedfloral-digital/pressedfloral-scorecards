@@ -1569,7 +1569,12 @@ export default function ScorecardsApp() {
     const workMonthActuals = appData.actuals[workMonthLabel];
     const eligibleScopedEmployees = scopedEmployees.filter((emp) => expectsMonthlyScorecard(emp, workMonthActuals, employeePeriodTypes));
     const expected = eligibleScopedEmployees.length;
-    const submittedCount = submittedThisMonth.length;
+    // Only scorecards from people who owe one count toward "Submitted", so it can never read more
+    // than expected (e.g. a scorecard built for someone under the hours minimum or on quarterly
+    // scorecards). Bonus and achievement totals below still use every submitted scorecard.
+    const submittedCount = eligibleScopedEmployees.filter(
+      (emp) => submittedThisMonth.some((sc) => sc.employeeName === emp.name)
+    ).length;
     const totalBonus = submittedThisMonth.reduce((sum, sc) => sum + (sc.bonusAmount || 0), 0);
     const avgAchievement = submittedThisMonth.length
       ? submittedThisMonth.reduce((sum, sc) => sum + (sc.weightedAchievement || 0), 0) / submittedThisMonth.length
