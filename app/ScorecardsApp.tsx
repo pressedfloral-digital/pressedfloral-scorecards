@@ -10302,10 +10302,11 @@ function WhatIfScreen(props: {
   const [earningsInput, setEarningsInput] = useState("");
   // Pay from the latest earlier Rippling upload, offered (never filled in automatically) when the
   // period's own payroll isn't uploaded yet.
-  const [earlierPay, setEarlierPay] = useState<{ label: string; amount: number } | null>(null);
-  // Quarter months left out of the loaded earnings, and the amount they were left out of, so the
-  // note shows only while the field still holds that amount.
-  const [payGaps, setPayGaps] = useState<{ amount: string; counted: string[]; notInUpload: string[]; notUploaded: string[] } | null>(null);
+  // For a quarterly card it is already tripled, so a quarter is never priced at one month's pay.
+  const [earlierPay, setEarlierPay] = useState<{ label: string; amount: number; months: number } | null>(null);
+  // Quarter months estimated at another month's pay, and the amount they went into, so the note
+  // shows only while the field still holds that amount.
+  const [payGaps, setPayGaps] = useState<{ amount: string; basis: string; notInUpload: string[]; notUploaded: string[] } | null>(null);
   const [hourlyRateInput, setHourlyRateInput] = useState("");
   const [bonusPctInput, setBonusPctInput] = useState("10");
   const [playGoals, setPlayGoals] = useState<PlayGoal[]>([]);
@@ -10451,24 +10452,29 @@ function WhatIfScreen(props: {
     // No saved scorecard yet for this period: build it as Team Scorecards does, with Rippling pay.
     const emp = props.latestEmployees.find((e) => e.name === selectedEmpName);
     if (!emp) return;
-    // Earnings fill in only from the period's own payroll, as Team Scorecards does: quarterly cards
-    // add up the quarter's uploaded months (each priced by its own pay basis), monthly cards use
-    // that month's upload. Without it, the latest earlier upload is offered as a choice.
+    // Monthly cards use that month's upload. Quarterly cards add up the quarter's uploaded months
+    // (each priced by its own pay basis) and estimate any month without one at the latest month's
+    // pay, so a quarter always counts three months. With no payroll in the period at all, the
+    // latest earlier upload is offered as a choice (tripled for a quarter).
     const payOf = (row: Employee) => baseEarnings({ payType: row.payType, hourlyRate: row.hourlyRate, hours: row.hoursWorked, annualPay: row.annualPay, grossEarnings: row.grossEarnings, periodType: "monthly" });
     let earnings = 0;
-    let gaps: { counted: string[]; notInUpload: string[]; notUploaded: string[] } | null = null;
+    let gaps: { basis: string; notInUpload: string[]; notUploaded: string[] } | null = null;
     if (emp.manual) {
       earnings = baseEarnings({ payType: emp.payType, hourlyRate: emp.hourlyRate, hours: emp.hoursWorked, annualPay: emp.annualPay, grossEarnings: emp.grossEarnings, periodType });
     } else if (periodType === "quarterly") {
       const qMonths = scorecardPayrollMonths(quarterLabel);
       const q = sumQuarterlyEmployee({ employeeName: emp.name, qMonths, ripplingByMonth: props.rippling });
       earnings = q.quarterlyEarnings ?? 0;
-      if (q.missingMonths.length > 0) {
+      const lastCounted = qMonths.filter((m) => !q.missingMonths.includes(m)).pop();
+      const lastRow = lastCounted ? props.rippling[lastCounted].find((e) => e.name === emp.name) : undefined;
+      const fill = lastRow ? payOf(lastRow) : 0;
+      if (earnings > 0 && fill > 0 && q.missingMonths.length > 0) {
+        earnings += fill * q.missingMonths.length;
         // A month with an upload that doesn't include this person is a data gap; a month with no
         // upload at all just hasn't been loaded yet.
         const uploaded = (m: string) => (props.rippling[m] || []).length > 0;
         gaps = {
-          counted: qMonths.filter((m) => !q.missingMonths.includes(m)),
+          basis: lastCounted!,
           notInUpload: q.missingMonths.filter(uploaded),
           notUploaded: q.missingMonths.filter((m) => !uploaded(m))
         };
@@ -10486,7 +10492,8 @@ function WhatIfScreen(props: {
         .find((m) => m < periodStart && (props.rippling[m] || []).some((e) => e.name === emp.name));
       const row = earlierMonth ? props.rippling[earlierMonth].find((e) => e.name === emp.name) : undefined;
       const amount = row ? payOf(row) : 0;
-      if (earlierMonth && amount > 0) setEarlierPay({ label: formatMonthLabel(earlierMonth), amount });
+      const months = periodType === "quarterly" ? 3 : 1;
+      if (earlierMonth && amount > 0) setEarlierPay({ label: formatMonthLabel(earlierMonth), amount: amount * months, months });
     }
     if (emp.hourlyRate) setHourlyRateInput(String(emp.hourlyRate));
     setPlayGoals(scorecardPlayGoals(emp, true));
@@ -10522,9 +10529,9 @@ function WhatIfScreen(props: {
                 type="button"
                 onClick={() => setEarningsInput(earlierPay.amount.toFixed(2))}
                 className="absolute left-0 top-full mt-1 whitespace-nowrap text-left text-[11px] font-medium text-primary underline-offset-2 hover:underline"
-                title={`No ${periodLabel} payroll uploaded yet. Use ${earlierPay.label}'s Rippling pay instead.`}
+                title={`No ${periodLabel} payroll uploaded yet. Use ${earlierPay.label}'s Rippling pay${earlierPay.months > 1 ? ` for each of the quarter's ${earlierPay.months} months` : ""} instead.`}
               >
-                Use {earlierPay.label} pay ({formatCurrency(earlierPay.amount)})
+                Use {earlierPay.label} pay{earlierPay.months > 1 ? ` × ${earlierPay.months}` : ""} ({formatCurrency(earlierPay.amount)})
               </button>
             )}
             {payGaps && earningsInput === payGaps.amount && (() => {
@@ -10536,9 +10543,9 @@ function WhatIfScreen(props: {
               return (
                 <p
                   className="absolute left-0 top-full mt-1 whitespace-nowrap text-[11px] text-amber-600 dark:text-amber-400"
-                  title={`${periodLabel} earnings add up only the months with a Rippling upload that includes this person.`}
+                  title={`${periodLabel} earnings add up the months with a Rippling upload that includes this person, and count each other month at ${formatMonthLabel(payGaps.basis)} pay.`}
                 >
-                  {names(payGaps.counted)} only: {parts}
+                  {names([...payGaps.notInUpload, ...payGaps.notUploaded].sort())} estimated at {names([payGaps.basis])} pay: {parts}
                 </p>
               );
             })()}
