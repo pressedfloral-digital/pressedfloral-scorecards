@@ -75,6 +75,43 @@ export function sumQuarterlyEmployee(input: {
   };
 }
 
+/**
+ * Quarterly earnings that always count three months: the quarter's uploaded months are added up
+ * (as sumQuarterlyEmployee does) and each month without a row for this person is estimated at the
+ * pay of the latest month that has one. estimatedFrom is that month, set only when an estimate
+ * was made; notInUpload / notUploaded split the estimated months by whether that month's payroll
+ * was uploaded without this person, or not uploaded at all.
+ */
+export function estimateQuarterlyEmployee(input: {
+  employeeName: string;
+  qMonths: string[];
+  ripplingByMonth: Record<string, Employee[]>;
+}): ReturnType<typeof sumQuarterlyEmployee> & { estimatedFrom?: string; notInUpload: string[]; notUploaded: string[] } {
+  const q = sumQuarterlyEmployee(input);
+  const none = { ...q, notInUpload: [] as string[], notUploaded: [] as string[] };
+  if (!q.quarterlyEarnings || q.missingMonths.length === 0) return none;
+  const lastCounted = input.qMonths.filter((m) => !q.missingMonths.includes(m)).pop();
+  const row = lastCounted ? (input.ripplingByMonth[lastCounted] || []).find((e) => e.name === input.employeeName) : undefined;
+  if (!row) return none;
+  const monthly = baseEarnings({
+    payType: row.payType,
+    hourlyRate: row.hourlyRate,
+    hours: row.hoursWorked,
+    annualPay: row.annualPay,
+    grossEarnings: row.grossEarnings,
+    periodType: "monthly"
+  });
+  if (monthly <= 0) return none;
+  const uploaded = (m: string) => (input.ripplingByMonth[m] || []).length > 0;
+  return {
+    ...q,
+    quarterlyEarnings: q.quarterlyEarnings + monthly * q.missingMonths.length,
+    estimatedFrom: lastCounted,
+    notInUpload: q.missingMonths.filter(uploaded),
+    notUploaded: q.missingMonths.filter((m) => !uploaded(m))
+  };
+}
+
 const MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
 /** ISO months ("2026-09") a scorecard's earnings come from: one for "September 2026", three for "Q3 2026". */
@@ -120,7 +157,8 @@ export function refreshScorecardEarnings(input: {
   let earnings: number;
   let hours: number | undefined;
   if (scorecard.periodType === "quarterly") {
-    const summed = sumQuarterlyEmployee({ employeeName: scorecard.employeeName, qMonths: months, ripplingByMonth: input.ripplingByMonth });
+    // Months without payroll yet count at the latest uploaded month's pay, as the cards show them.
+    const summed = estimateQuarterlyEmployee({ employeeName: scorecard.employeeName, qMonths: months, ripplingByMonth: input.ripplingByMonth });
     hours = summed.hoursWorked;
     earnings = baseEarnings({
       payType: latest.payType,

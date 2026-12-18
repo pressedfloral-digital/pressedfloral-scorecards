@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fixtureEmployees, fixtureGoals, fixturePeriod } from "../../lib/fixtures";
-import { baseEarnings, buildScorecard, calculateGoal, refreshScorecardEarnings, scorecardPayrollMonths, sumQuarterlyEmployee } from "../../lib/score";
+import { baseEarnings, buildScorecard, calculateGoal, estimateQuarterlyEmployee, refreshScorecardEarnings, scorecardPayrollMonths, sumQuarterlyEmployee } from "../../lib/score";
 import type { Employee, Scorecard } from "../../lib/types";
 
 describe("score calculations", () => {
@@ -276,13 +276,45 @@ describe("score calculations", () => {
       expect(recovered?.bonusAmount).toBeCloseTo(101.75);
     });
 
-    it("sums the quarter for quarterly scorecards", () => {
+    it("sums the quarter for quarterly scorecards, counting a missing month at the latest month's pay", () => {
       const next = refreshScorecardEarnings({
         scorecard: submitted({ scorecardMonth: "Q3 2026", periodType: "quarterly" }),
         ripplingByMonth: { "2026-07": [hourly("Erin Webb", 100)], "2026-09": [hourly("Erin Webb", 50)] }
       });
-      expect(next?.baseEarnings).toBeCloseTo(150 * 18.5);
+      // July 100h + September 50h, and August estimated at September's 50h of pay.
+      expect(next?.baseEarnings).toBeCloseTo(200 * 18.5);
       expect(next?.hours).toBe(150);
+    });
+  });
+
+  describe("estimateQuarterlyEmployee", () => {
+    const qMonths = ["2026-10", "2026-11", "2026-12"];
+    const salaried = { ...fixtureEmployees[1], payType: "salary" as const, annualPay: 66300, grossEarnings: undefined };
+    const other = { ...fixtureEmployees[0], name: "Someone Else" };
+
+    it("counts each missing month at the latest uploaded month's pay", () => {
+      const result = estimateQuarterlyEmployee({
+        employeeName: salaried.name,
+        qMonths,
+        ripplingByMonth: { "2026-10": [other], "2026-11": [salaried] }
+      });
+      expect(result.quarterlyEarnings).toBeCloseTo(66300 / 12 * 3);
+      expect(result.estimatedFrom).toBe("2026-11");
+      expect(result.notInUpload).toEqual(["2026-10"]);
+      expect(result.notUploaded).toEqual(["2026-12"]);
+    });
+
+    it("changes nothing when every month is uploaded or none is", () => {
+      const full = estimateQuarterlyEmployee({
+        employeeName: salaried.name,
+        qMonths,
+        ripplingByMonth: Object.fromEntries(qMonths.map((m) => [m, [salaried]]))
+      });
+      expect(full.quarterlyEarnings).toBeCloseTo(66300 / 4);
+      expect(full.estimatedFrom).toBeUndefined();
+      const empty = estimateQuarterlyEmployee({ employeeName: salaried.name, qMonths, ripplingByMonth: {} });
+      expect(empty.quarterlyEarnings).toBeUndefined();
+      expect(empty.estimatedFrom).toBeUndefined();
     });
   });
 });

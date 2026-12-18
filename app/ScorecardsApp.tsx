@@ -24,7 +24,7 @@ import { findMissingSalaried, withCarriedForward, type MissingSalaried, type Mis
 import { LEAVE_UNASSIGNED, applyManagerChoices, describeIssue, normalizePersonName, resolveUploadManagers, type AssignableUser, type ManagerIssue } from "../lib/managerAssignment";
 import { MIN_HOURS_FOR_SCORECARD, computeScorecardCompletion, expectsMonthlyScorecard, flagRipplingManagers, isBelowMinHours, isFinalizedForHistory, opsScorecardHours, personalActualKey, scorecardHours, type ScorecardCompletion, type ScorecardCompletionStatus } from "../lib/scorecardCompletion";
 import { PAY_SKIP_LABELS, buildPayReport, changePct, entriesForMonth, entriesForYear, payTotals, payrollLookupFromRippling, reportYears, type PayReportEntry, type PaySkipReason, type PayTotals } from "../lib/payReport";
-import { baseEarnings, bonusAchievement, buildScorecard, calculateGoal, formatCurrency, formatNumber, refreshScorecardEarnings, scorecardPayrollMonths, sumQuarterlyEmployee, type EditableGoal } from "../lib/score";
+import { baseEarnings, bonusAchievement, buildScorecard, calculateGoal, formatCurrency, formatNumber, estimateQuarterlyEmployee, refreshScorecardEarnings, scorecardPayrollMonths, type EditableGoal } from "../lib/score";
 import {
   DEFAULT_RATIO_TIER_TARGETS,
   MIN_SPLIT_SHARE,
@@ -2910,24 +2910,27 @@ function PersonalScorecardPanel({
   // Employee with earnings for this period. rippling[periodISO] holds that month's payroll
   // (uploaded the following month). Always strip earnings when no upload exists so stale
   // hours from a prior month don't bleed into the current period card. Quarterly periods
-  // blend all three months via sumQuarterlyEmployee, matching the manager's card.
-  const [empWithEarnings, personalPayrollAvailable] = useMemo((): [Employee | null, boolean] => {
-    if (!myEmployee || !periodISO) return [myEmployee, false];
+  // blend all three months via estimateQuarterlyEmployee, matching the manager's card.
+  // Quarterly earnings always count three months: a month without payroll for this person is
+  // estimated at the latest uploaded month's pay (payEstimate says which, for the note).
+  const [empWithEarnings, personalPayrollAvailable, payEstimate] = useMemo((): [Employee | null, boolean, { from: string; notInUpload: string[]; notUploaded: string[] } | null] => {
+    if (!myEmployee || !periodISO) return [myEmployee, false, null];
     // Entered by hand (not in Rippling): earnings were typed in for the period, like the manager's card.
-    if (myEmployee.manual) return [myEmployee, true];
+    if (myEmployee.manual) return [myEmployee, true, null];
     if (isQuarterly) {
       const [y, m] = periodISO.split("-").map(Number);
       const qMonths = [0, 1, 2].map((i) => `${y}-${String(m + i).padStart(2, "0")}`);
-      const { quarterlyEarnings, hoursWorked, uploadFound } = sumQuarterlyEmployee({
+      const q = estimateQuarterlyEmployee({
         employeeName: myEmployee.name,
         qMonths,
         ripplingByMonth: rippling
       });
-      return [{ ...myEmployee, grossEarnings: quarterlyEarnings, hoursWorked }, uploadFound];
+      const estimate = q.estimatedFrom ? { from: q.estimatedFrom, notInUpload: q.notInUpload, notUploaded: q.notUploaded } : null;
+      return [{ ...myEmployee, grossEarnings: q.quarterlyEarnings, hoursWorked: q.hoursWorked }, q.uploadFound, estimate];
     }
     const src = (rippling[periodISO] || []).find((e) => e.name === myEmployee.name);
     const emp = { ...myEmployee, grossEarnings: src?.grossEarnings, hoursWorked: src?.hoursWorked };
-    return [emp, !!src];
+    return [emp, !!src, null];
   }, [myEmployee, periodISO, isQuarterly, rippling]);
 
   // Goals for this employee — mirrors the exact state the manager sees in Team Scorecards.
@@ -3090,7 +3093,18 @@ function PersonalScorecardPanel({
         ) : null}
         {displayMetrics ? (
           <>
-            <PersonalStat label="Base earnings" value={formatCurrency(displayMetrics.earnings)} />
+            <PersonalStat
+              label="Base earnings"
+              value={formatCurrency(displayMetrics.earnings)}
+              note={!submitted && payEstimate ? (() => {
+                const names = (ms: string[]) => ms.map((mm) => formatMonthLabel(mm).split(" ")[0]).join(" and ");
+                const why = [
+                  payEstimate.notInUpload.length > 0 && `not in ${names(payEstimate.notInUpload)} payroll`,
+                  payEstimate.notUploaded.length > 0 && `${names(payEstimate.notUploaded)} not uploaded yet`
+                ].filter(Boolean).join("; ");
+                return `${names([...payEstimate.notInUpload, ...payEstimate.notUploaded].sort())} estimated at ${names([payEstimate.from])} pay: ${why}`;
+              })() : undefined}
+            />
             {displayMetrics.hours ? (
               <PersonalStat label="Hours" value={(displayMetrics.hours as number).toFixed(2)} />
             ) : null}
@@ -3165,11 +3179,12 @@ function PersonalScorecardPanel({
   );
 }
 
-function PersonalStat({ label, value, valueClassName }: { label: string; value: string; valueClassName?: string }) {
+function PersonalStat({ label, value, valueClassName, note }: { label: string; value: string; valueClassName?: string; note?: string }) {
   return (
     <div>
       <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{label}</div>
       <div className={cn("mt-0.5 text-[13px] font-semibold tabular-nums text-foreground", valueClassName)}>{value}</div>
+      {note && <div className="mt-0.5 text-[11px] text-amber-600 dark:text-amber-400">{note}</div>}
     </div>
   );
 }
@@ -6475,25 +6490,25 @@ function LiveScorecardCard({
   const quarterKey = quarterKeyForMonth(isoMonth);
 
   // Sum earnings across all 3 months of the quarter from Rippling uploads.
-  // sumQuarterlyEmployee prices each month by its own pay basis so mid-quarter role changes
-  // (hourly → salaried) blend correctly; the blended total rides in grossEarnings so
-  // baseEarnings uses it verbatim for the quarter.
-  const [quarterlyEmployee, quarterlyPayrollAvailable, quarterlyEstimatedMonths, quarterlyMissingMonths] = useMemo((): [Employee, boolean, string[], string[]] => {
-    if (employee.manual) return [employee, true, [], []]; // entered for the whole quarter
+  // estimateQuarterlyEmployee prices each month by its own pay basis so mid-quarter role changes
+  // (hourly → salaried) blend correctly, and counts a month without a row for this person at the
+  // latest uploaded month's pay, so a quarter is never priced at fewer than three months. The
+  // blended total rides in grossEarnings so baseEarnings uses it verbatim for the quarter.
+  type QuarterPayEstimate = { from: string; notInUpload: string[]; notUploaded: string[] } | null;
+  const [quarterlyEmployee, quarterlyPayrollAvailable, quarterlyEstimatedMonths, quarterlyPayEstimate] = useMemo((): [Employee, boolean, string[], QuarterPayEstimate] => {
+    if (employee.manual) return [employee, true, [], null]; // entered for the whole quarter
     const [y, m] = isoMonth.split("-").map(Number);
-    if (!y || !m) return [employee, false, [], []];
+    if (!y || !m) return [employee, false, [], null];
     const q = Math.ceil(m / 3);
     const start = (q - 1) * 3 + 1;
     const qMonths = [0, 1, 2].map((i) => `${y}-${String(start + i).padStart(2, "0")}`);
-    const { quarterlyEarnings, hoursWorked, uploadFound, estimatedMonths, missingMonths } = sumQuarterlyEmployee({
+    const est = estimateQuarterlyEmployee({
       employeeName: employee.name,
       qMonths,
       ripplingByMonth: allRippling
     });
-    // Only warn about missing months that are already over — payroll for the current or
-    // future months simply hasn't been uploaded yet, which isn't a data gap.
-    const pastMissing = uploadFound ? missingMonths.filter((mm) => mm < currentMonthValue()) : [];
-    return [{ ...employee, grossEarnings: quarterlyEarnings, hoursWorked }, uploadFound, estimatedMonths, pastMissing];
+    const estimate = est.estimatedFrom ? { from: est.estimatedFrom, notInUpload: est.notInUpload, notUploaded: est.notUploaded } : null;
+    return [{ ...employee, grossEarnings: est.quarterlyEarnings, hoursWorked: est.hoursWorked }, est.uploadFound, est.estimatedMonths, estimate];
   }, [isoMonth, employee, allRippling]);
 
   function isGoalApplicable(goal: Goal): boolean {
@@ -6812,16 +6827,22 @@ function LiveScorecardCard({
             </div>
           )}
 
-          {cardPeriodType === "quarterly" && quarterlyMissingMonths.length > 0 && (
-            <div className="flex items-start gap-2 border-t border-[#f0e0a0] bg-[#fffbf0] px-4 py-2 text-[11.5px] text-[#7a5c00]">
-              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-              <span>
-                This employee has no row in the {quarterlyMissingMonths.map((m) => formatMonthLabel(m)).join(", ")} Rippling
-                upload. If they worked {quarterlyMissingMonths.length > 1 ? "those months" : "that month"}, quarterly earnings
-                above are understated — re-upload the month&apos;s Rippling data to include them.
-              </span>
-            </div>
-          )}
+          {cardPeriodType === "quarterly" && quarterlyPayEstimate && (() => {
+            const e = quarterlyPayEstimate;
+            const list = (ms: string[]) => ms.map((m) => formatMonthLabel(m)).join(" and ");
+            const estimated = [...e.notInUpload, ...e.notUploaded].sort();
+            return (
+              <div className="flex items-start gap-2 border-t border-[#f0e0a0] bg-[#fffbf0] px-4 py-2 text-[11.5px] text-[#7a5c00]">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                <span>
+                  {list(estimated)} {estimated.length > 1 ? "are" : "is"} counted at {formatMonthLabel(e.from)} pay, so quarterly
+                  earnings above cover three months.
+                  {e.notInUpload.length > 0 && <> This employee has no row in the {list(e.notInUpload)} Rippling upload; re-upload it if their pay that month differed.</>}
+                  {e.notUploaded.length > 0 && <> {list(e.notUploaded)} payroll {e.notUploaded.length > 1 ? "aren't" : "isn't"} uploaded yet.</>}
+                </span>
+              </div>
+            );
+          })()}
 
           {currentGoals.length > 0 ? (
             <div className="overflow-x-auto">
@@ -10462,23 +10483,9 @@ function WhatIfScreen(props: {
     if (emp.manual) {
       earnings = baseEarnings({ payType: emp.payType, hourlyRate: emp.hourlyRate, hours: emp.hoursWorked, annualPay: emp.annualPay, grossEarnings: emp.grossEarnings, periodType });
     } else if (periodType === "quarterly") {
-      const qMonths = scorecardPayrollMonths(quarterLabel);
-      const q = sumQuarterlyEmployee({ employeeName: emp.name, qMonths, ripplingByMonth: props.rippling });
+      const q = estimateQuarterlyEmployee({ employeeName: emp.name, qMonths: scorecardPayrollMonths(quarterLabel), ripplingByMonth: props.rippling });
       earnings = q.quarterlyEarnings ?? 0;
-      const lastCounted = qMonths.filter((m) => !q.missingMonths.includes(m)).pop();
-      const lastRow = lastCounted ? props.rippling[lastCounted].find((e) => e.name === emp.name) : undefined;
-      const fill = lastRow ? payOf(lastRow) : 0;
-      if (earnings > 0 && fill > 0 && q.missingMonths.length > 0) {
-        earnings += fill * q.missingMonths.length;
-        // A month with an upload that doesn't include this person is a data gap; a month with no
-        // upload at all just hasn't been loaded yet.
-        const uploaded = (m: string) => (props.rippling[m] || []).length > 0;
-        gaps = {
-          basis: lastCounted!,
-          notInUpload: q.missingMonths.filter(uploaded),
-          notUploaded: q.missingMonths.filter((m) => !uploaded(m))
-        };
-      }
+      if (q.estimatedFrom) gaps = { basis: q.estimatedFrom, notInUpload: q.notInUpload, notUploaded: q.notUploaded };
     } else {
       const own = (props.rippling[periodIso] || []).find((e) => e.name === emp.name);
       if (own) earnings = payOf(own);
